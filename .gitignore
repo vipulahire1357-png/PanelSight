@@ -1,0 +1,9 @@
+.venv/
+.env
+.local-secret
+db.sqlite3*
+media/
+__pycache__/
+*.py[cod]
+.coverage
+

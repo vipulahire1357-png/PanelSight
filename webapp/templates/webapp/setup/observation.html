@@ -1,0 +1,5 @@
+<tr><td><button class="observation" type="button" data-box="{{ o.box_px|default:'null' }}">{% if row_label %}{{ row_label }} {{ number|stringformat:"02d" }}{% else %}{{ label }}{% endif %}</button></td>
+<td>{{ o.text|default:"—" }}</td><td>{{ o.box_px|default:"—" }}</td><td>
+{% if o.label_visibility == "absent" and o.absence_evidence %}Missing{% elif o.status == "ok" %}Readable{% elif o.status == "occluded" or o.label_visibility == "not_visible" %}Occluded{% elif o.status == "unavailable" %}Unavailable{% else %}Unreadable{% endif %}
+</td></tr>
+

@@ -1,0 +1,7 @@
+<details class="device-detail"><summary>Device {{ d.obs_id }} · {{ d.device_type }} · {{ d.device_id.text|default:"Label unavailable" }}{% if partial %} · Partial{% endif %}</summary>
+<table><thead><tr><th>Observation</th><th>OCR</th><th>Coordinates (px)</th><th>Status</th></tr></thead><tbody>
+{% include "webapp/setup/observation.html" with o=d.device_id label="Device Label ID" %}
+{% for o in d.upper %}{% include "webapp/setup/observation.html" with row_label="Upper Ferrule" number=forloop.counter %}{% endfor %}
+{% for o in d.lower %}{% include "webapp/setup/observation.html" with row_label="Lower Ferrule" number=forloop.counter %}{% endfor %}
+{% for o in d.unassigned %}{% include "webapp/setup/observation.html" with label=o.obs_id %}{% endfor %}
+</tbody></table></details>

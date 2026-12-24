@@ -1,0 +1,7 @@
+<h3>Vertical information</h3>
+<p>{{ vertical.project.name }} · Panel {{ vertical.panel_id }} · Vertical {{ vertical.vertical_id }} · {{ vertical.admin_name }}</p>
+{% if vertical.description %}<p>{{ vertical.description }}</p>{% endif %}
+{% for job in jobs %}<form class="retry-form" action="{% url 'retry' vertical.id job.id %}" method="post">{% csrf_token %}
+<button class="secondary" type="submit">Retry failed references</button></form>{% endfor %}
+{% for ref in references %}{% include "webapp/setup/reference_detail.html" %}{% empty %}<p>No references.</p>{% endfor %}
+

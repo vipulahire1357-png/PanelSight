@@ -1,0 +1,62 @@
+{% extends "webapp/base.html" %}
+{% block content %}
+<div class="top-grid">
+<section class="card"><h2>Create Project</h2>
+<form id="project-form" action="{% url 'project-create' %}" method="post">{% csrf_token %}
+<label>Project Name<input name="name" maxlength="120" required></label>
+<label>Description <small>(Optional)</small><textarea name="description" maxlength="2000" rows="2"></textarea></label>
+<button type="submit">Create Project</button></form>
+<div class="divider"></div><label>Active Project<select id="active-project"><option value="">Select active project</option>
+{% for p in projects %}<option value="{{ p.id }}" {% if selected_project.id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
+<button class="secondary" id="archive" type="button">Archive</button></section>
+<section class="card"><h2>Create Vertical</h2>
+<form id="vertical-form" action="{% url 'vertical-create' %}" method="post">{% csrf_token %}
+<label>Select Project<select name="project" required><option value="">Select project</option>{% for p in projects %}
+<option value="{{ p.id }}" {% if selected_project.id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
+<div class="fields"><label>Panel ID<input name="panel_id" maxlength="120" required></label>
+<label>Vertical ID<input name="vertical_id" maxlength="120" required></label></div>
+<label>Admin Name<input name="admin_name" maxlength="120" required></label>
+<label>Description <small>(Optional)</small><textarea name="description" maxlength="2000" rows="2"></textarea></label>
+<button type="submit">Create Vertical</button></form></section></div>
+<section class="card" id="preparation"><h2>References Preparation</h2>
+<label>Preparation Vertical<select id="vertical-select"><option value="">Select a vertical</option>
+{% for v in active_verticals %}<option value="{{ v.id }}" {% if selected.id == v.id %}selected{% endif %}>{{ v.project.name }} / {{ v.panel_id }} / {{ v.vertical_id }}</option>{% endfor %}</select></label>
+{% if selected %}
+<p class="context"><b>Project</b> {{ selected.project.name }} <b>Panel</b> {{ selected.panel_id }} <b>Vertical</b> {{ selected.vertical_id }}</p>
+<form id="prepare-form" action="{% url 'image-prepare' selected.id %}" method="post" enctype="multipart/form-data">{% csrf_token %}
+<input type="hidden" name="submission_key" value="{{ submission_key }}"><input type="hidden" name="replace" value="">
+<input type="hidden" name="crop" id="crop-value">
+<label>Device Name<input name="device_name" maxlength="120" required></label>
+<div class="actions"><label class="button secondary upload">Upload Image<input id="image-input" name="image" type="file" accept="image/jpeg,image/png,image/webp,image/bmp,image/tiff"></label>
+<button type="button" class="secondary" id="open-camera">Take Photo</button><span id="file-name"></span></div>
+<div id="crop-area" hidden><div class="actions"><b>Manual Crop</b><button class="secondary" type="button" id="reset-crop">Reset Crop</button>
+<span id="crop-size"></span></div><div class="canvas-wrap"><canvas id="crop-canvas" aria-label="Crop selection"></canvas></div></div>
+<div class="actions"><button type="submit" id="submit-image">Submit</button><button type="button" class="secondary" id="cancel-replace" hidden>Cancel Replace</button></div>
+</form>
+<div class="divider"></div><h3>Prepared Images</h3>
+<div id="prepared-list">{% for r in pending %}<article class="prepared-row"><img src="{% url 'image-file' r.id 'crop' %}" alt="Prepared crop">
+<div><b>{{ r.device_name }}</b><small>Prepared</small></div><div class="actions">
+<button class="secondary" type="button" data-replace="{{ r.id }}" data-name="{{ r.device_name }}">Replace</button>
+<button class="secondary" type="button" data-remove="{% url 'image-remove' selected.id r.id %}">Remove</button></div></article>
+{% empty %}<p class="muted">No prepared images.</p>{% endfor %}</div>
+<form id="generate-form" action="{% url 'generate' selected.id %}" method="post">{% csrf_token %}
+<input type="hidden" name="request_key" value="{{ generation_key }}"><button type="submit" {% if not pending %}disabled{% endif %}>Generate References</button></form>
+{% else %}<p class="muted">Create a vertical to prepare its reference images.</p>{% endif %}
+</section>
+<section class="card" id="submitted"><h2>Submitted Verticals</h2>
+<form method="get" id="filter-form"><label>Select Project<select name="filter" id="history-filter"><option value="">All projects</option>
+{% for p in all_projects %}<option value="{{ p.id }}" {% if filter == p.id|stringformat:"s" %}selected{% endif %}>{{ p.name }}{% if p.is_archived %} (Archived){% endif %}</option>{% endfor %}</select></label>
+{% if selected %}<input type="hidden" name="vertical" value="{{ selected.id }}">{% endif %}</form>
+<div id="vertical-list">{% for row in rows %}<article class="vertical-row">
+<div><b>{{ row.vertical.project.name }} / {{ row.vertical.panel_id }} / {{ row.vertical.vertical_id }}</b>
+<small>Admin Name · {{ row.vertical.admin_name }}{% if row.vertical.description %} · {{ row.vertical.description }}{% endif %}</small>
+<small>{{ row.count }} references · {{ row.job.created_at|date:"Y-m-d H:i" }} UTC · <span data-job="{% url 'job-status' row.job.id %}">{{ row.job.get_state_display }}</span></small></div>
+<button type="button" class="secondary" data-open="{% url 'vertical-detail' row.vertical.id %}" aria-expanded="false">Open</button>
+<div class="detail" hidden></div></article>{% empty %}<p class="muted">No submitted verticals.</p>{% endfor %}</div></section>
+<dialog id="camera-dialog"><div class="camera-head"><h2>Take Photo</h2><button class="secondary" type="button" id="close-camera">Cancel</button></div>
+<label>Camera<select id="camera-select"></select></label>
+<video id="camera-video" autoplay playsinline></video><canvas id="capture-canvas" hidden></canvas>
+<p id="camera-error" role="alert"></p><div class="actions"><button type="button" id="capture-photo">Capture Photo</button>
+<button type="button" class="secondary" id="retake-photo" hidden>Retake</button><button type="button" id="use-photo" hidden>Use Photo</button></div></dialog>
+{% endblock %}
+

@@ -1,0 +1,149 @@
+# File inventory
+
+All paths are relative to the new project. The reference checkout was read only.
+
+## Extracted unchanged from the Optimization branch
+
+- `adaptive_verification/engine.py`
+- `adaptive_verification/planner.py`
+- `adaptive_verification/reconcile.py`
+- `adaptive_verification/schemas.py`
+- `inspection_engine/abby_client.py`
+- `inspection_engine/annotation.py`
+- `inspection_engine/config.py`
+- `inspection_engine/coordinates.py`
+- `inspection_engine/engine.py`
+- `inspection_engine/exceptions.py`
+- `inspection_engine/image_processing.py`
+- `inspection_engine/issue_policy.py`
+- `inspection_engine/metrics.py`
+- `inspection_engine/prompts.py`
+- `inspection_engine/quality_policy.py`
+- `inspection_engine/redaction.py`
+- `inspection_engine/schemas.py`
+- `inspection_engine/sorting.py`
+- `inspection_engine/v2_devices.py`
+- `inspection_engine/v2_engine.py`
+- `inspection_engine/v2_ferrules.py`
+- `inspection_engine/v2_labels.py`
+- `inspection_engine/v2_processing.py`
+- `inspection_engine/v2_schemas.py`
+- `inspection_engine/validation.py`
+- `inspection_engine/verification.py`
+- `spatial_engine/association.py`
+- `spatial_engine/candidates.py`
+- `spatial_engine/config.py`
+- `spatial_engine/device_regions.py`
+- `spatial_engine/engine.py`
+- `spatial_engine/exceptions.py`
+- `spatial_engine/geometry.py`
+- `spatial_engine/images.py`
+- `spatial_engine/io.py`
+- `spatial_engine/schemas.py`
+- `spatial_engine/slot_localization.py`
+- `spatial_engine/slot_schemas.py`
+
+## Extracted and adapted
+
+- `adaptive_verification/__init__.py` from `adaptive_verification/__init__.py`
+- `adaptive_verification/inference.py` from `adaptive_verification/inference.py`
+- `adaptive_verification/roi.py` from `adaptive_verification/roi.py`
+- `inspection_engine/__init__.py` from `inspection_engine/__init__.py`
+- `spatial_engine/__init__.py` from `spatial_engine/__init__.py`
+- `webapp/static/webapp/images/abb-logo.svg` from the same reference path.
+- `webapp/static/webapp/js/crop.js` adapts the pointer crop and camera workflow from `webapp/static/webapp/js/workflow.js`.
+- `webapp/services/projects.py`, `storage.py`, `references.py` and `perception.py` adapt the project, storage, crop and perception patterns from `webapp/services/`.
+- Device and reference templates adapt the hierarchy and viewer patterns from `webapp/templates/webapp/`.
+
+## All created files
+
+- `.env.example`
+- `.gitignore`
+- `README.md`
+- `adaptive_verification/__init__.py`
+- `adaptive_verification/engine.py`
+- `adaptive_verification/inference.py`
+- `adaptive_verification/planner.py`
+- `adaptive_verification/reconcile.py`
+- `adaptive_verification/roi.py`
+- `adaptive_verification/schemas.py`
+- `docs/file_inventory.md`
+- `docs/inspection_setup.md`
+- `inspection_engine/__init__.py`
+- `inspection_engine/abby_client.py`
+- `inspection_engine/annotation.py`
+- `inspection_engine/config.py`
+- `inspection_engine/coordinates.py`
+- `inspection_engine/engine.py`
+- `inspection_engine/exceptions.py`
+- `inspection_engine/image_processing.py`
+- `inspection_engine/issue_policy.py`
+- `inspection_engine/metrics.py`
+- `inspection_engine/prompts.py`
+- `inspection_engine/quality_policy.py`
+- `inspection_engine/redaction.py`
+- `inspection_engine/schemas.py`
+- `inspection_engine/sorting.py`
+- `inspection_engine/v2_devices.py`
+- `inspection_engine/v2_engine.py`
+- `inspection_engine/v2_ferrules.py`
+- `inspection_engine/v2_labels.py`
+- `inspection_engine/v2_processing.py`
+- `inspection_engine/v2_schemas.py`
+- `inspection_engine/validation.py`
+- `inspection_engine/verification.py`
+- `manage.py`
+- `panelsight/__init__.py`
+- `panelsight/asgi.py`
+- `panelsight/settings.py`
+- `panelsight/urls.py`
+- `panelsight/wsgi.py`
+- `requirements.txt`
+- `spatial_engine/__init__.py`
+- `spatial_engine/association.py`
+- `spatial_engine/candidates.py`
+- `spatial_engine/config.py`
+- `spatial_engine/device_regions.py`
+- `spatial_engine/engine.py`
+- `spatial_engine/exceptions.py`
+- `spatial_engine/geometry.py`
+- `spatial_engine/images.py`
+- `spatial_engine/io.py`
+- `spatial_engine/schemas.py`
+- `spatial_engine/slot_localization.py`
+- `spatial_engine/slot_schemas.py`
+- `webapp/__init__.py`
+- `webapp/apps.py`
+- `webapp/management/__init__.py`
+- `webapp/management/commands/__init__.py`
+- `webapp/management/commands/abby_smoke_test.py`
+- `webapp/management/commands/process_reference_queue.py`
+- `webapp/migrations/0001_initial.py`
+- `webapp/migrations/__init__.py`
+- `webapp/models.py`
+- `webapp/services/__init__.py`
+- `webapp/services/database.py`
+- `webapp/services/perception.py`
+- `webapp/services/projects.py`
+- `webapp/services/references.py`
+- `webapp/services/storage.py`
+- `webapp/services/verticals.py`
+- `webapp/services/worker.py`
+- `webapp/setup_views.py`
+- `webapp/static/webapp/css/app.css`
+- `webapp/static/webapp/images/abb-logo.svg`
+- `webapp/static/webapp/js/crop.js`
+- `webapp/static/webapp/js/setup.js`
+- `webapp/static/webapp/js/viewer.js`
+- `webapp/templates/webapp/base.html`
+- `webapp/templates/webapp/inspection_setup.html`
+- `webapp/templates/webapp/setup/device_detail.html`
+- `webapp/templates/webapp/setup/observation.html`
+- `webapp/templates/webapp/setup/reference_detail.html`
+- `webapp/templates/webapp/setup/vertical_detail.html`
+- `webapp/tests/__init__.py`
+- `webapp/tests/fixtures.py`
+- `webapp/tests/test_engine_details.py`
+- `webapp/tests/test_restart.py`
+- `webapp/tests/test_setup.py`
+- `webapp/urls.py`
