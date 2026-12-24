@@ -1,6 +1,7 @@
 from django.urls import path
 from . import setup_views as views
 from . import inspection_views as inspection
+from . import history_views as history
 
 urlpatterns = [
     path("", views.setup, name="setup"),
@@ -14,6 +15,8 @@ urlpatterns = [
     path("inspection/images/<uuid:image_id>/crop/", inspection.image_file, name="inspection-image-file"),
     path("inspection/batches/<uuid:batch_id>/references/<uuid:ref_id>/crop/", inspection.reference_file, name="inspection-reference-file"),
     path("inspection-results/", inspection.results_page, name="inspection-results"),
+    path("inspection-history/", history.history, name="inspection-history"),
+    path("inspection-history/<uuid:project_id>/download/", history.download, name="project-export"),
     path("projects/create/", views.project_create, name="project-create"),
     path("projects/<uuid:pk>/reference-choice/", views.reference_choice, name="reference-choice"),
     path("projects/<uuid:pk>/archive/", views.project_archive, name="project-archive"),

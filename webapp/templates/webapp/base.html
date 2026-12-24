@@ -11,6 +11,6 @@
 <a href="{% url 'setup' %}" {% if request.resolver_match.url_name == 'setup' %}class="active" aria-current="page"{% endif %}>Inspection Setup</a>
 <a href="{% url 'inspection' %}" {% if request.resolver_match.url_name == 'inspection' %}class="active" aria-current="page"{% endif %}>Inspection</a>
 <a href="{% url 'inspection-results' %}" {% if request.resolver_match.url_name == 'inspection-results' %}class="active" aria-current="page"{% endif %}>Inspection Results</a>
-<span aria-disabled="true">Inspection History</span></nav></aside>
+<a href="{% url 'inspection-history' %}" {% if request.resolver_match.url_name == 'inspection-history' %}class="active" aria-current="page"{% endif %}>Inspection History</a></nav></aside>
 <main><header class="page-head"><div><h1>{% block heading %}Inspection Setup{% endblock %}</h1><p>{% block subtitle %}Configure projects, verticals and golden references.{% endblock %}</p></div></header>
 <div id="notice" role="status" aria-live="polite" hidden></div>{% block content %}{% endblock %}</main></body></html>

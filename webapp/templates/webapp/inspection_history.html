@@ -1,0 +1,48 @@
+{% extends "webapp/base.html" %}
+{% block title %}Inspection History{% endblock %}
+{% block heading %}Inspection History{% endblock %}
+{% block subtitle %}Review submitted inspections and export project evidence.{% endblock %}
+{% block content %}
+<section class="card">
+<h2>Select Project</h2>
+<form method="get">
+<label>Project Name<select name="project" required>
+<option value="">Select a project</option>
+<optgroup label="Active projects">{% for p in projects %}{% if not p.is_archived %}
+<option value="{{ p.id }}" {% if project.id == p.id %}selected{% endif %}>{{ p.name }} — Active — Created {{ p.created_at|date:"d M Y" }}{% if p.id in ambiguous_ids %} · {{ p.id }}{% endif %}</option>
+{% endif %}{% endfor %}</optgroup>
+<optgroup label="Archived projects">{% for p in projects %}{% if p.is_archived %}
+<option value="{{ p.id }}" {% if project.id == p.id %}selected{% endif %}>{{ p.name }} — Archived — Created {{ p.created_at|date:"d M Y" }}{% if p.id in ambiguous_ids %} · {{ p.id }}{% endif %}</option>
+{% endif %}{% endfor %}</optgroup>
+</select></label><button type="submit">Load History</button>
+</form></section>
+<section class="card">
+<h2>Project Inspection History</h2>
+{% if export_error %}<p role="alert">Export failed. {{ export_error }}</p>{% endif %}
+{% if project %}
+<h3>{{ project.name }}</h3>
+<p>{% if project.is_archived %}Archived{% else %}Active{% endif %} · Created {{ project.created_at|date:"d M Y H:i" }} UTC{% if project.archived_at %} · Archived {{ project.archived_at|date:"d M Y H:i" }} UTC{% endif %}</p>
+<p>{{ info.references }} Golden Reference{{ info.references|pluralize }} · {{ info.panels }} inspected panel{{ info.panels|pluralize }} · {{ info.attempts }} submitted attempt{{ info.attempts|pluralize }} · {{ info.images }} submitted image{{ info.images|pluralize }}</p>
+<form method="post" action="{% url 'project-export' project.id %}" class="export-form">
+{% csrf_token %}<button type="submit">Download Project ZIP</button>
+<span class="export-message" role="status" aria-live="polite"></span>
+</form>
+<h3>Historical Inspections</h3>
+{% for row in info.rows %}
+<article class="vertical-row result-record {{ row.quality }}">
+<div><b>{{ project.name }} / Panel {{ row.batch.session.panel_id }} / Vertical {{ row.batch.reference_vertical.vertical_id }}</b>
+<span class="result-status">{% if row.quality == "match" %}✓ {% elif row.quality == "defect" %}! {% endif %}{{ row.history_status }}</span>
+<small>Inspector · {{ row.batch.session.inspector_name }} · {{ row.batch.submitted_at|date:"d M Y H:i" }} UTC · {{ row.count }} image{{ row.count|pluralize }}</small>
+<small>{% if row.current %}Current attempt{% else %}Previous attempt{% endif %} · {{ row.summary }}</small></div>
+<a class="button secondary" href="{{ row.url }}">Open</a>
+</article>
+{% empty %}<p class="muted">No submitted inspections for this project.</p>{% endfor %}
+{% else %}<p class="muted">Select a project to view its submitted inspections.</p>{% endif %}
+</section>
+<script>
+document.querySelector('.export-form')?.addEventListener('submit', function() {
+  this.querySelector('button').disabled = true;
+  this.querySelector('.export-message').textContent = 'Generating project ZIP… Reload history to download again.';
+});
+</script>
+{% endblock %}
