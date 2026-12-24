@@ -136,7 +136,7 @@ class CorrespondenceTests(SimpleTestCase):
         from inspection_engine import PerceptionV2
         from webapp.services.evidence_comparison import compare_evidence
         p=copy.deepcopy(self.ref)
-        p["issues"].append(dict(code="RESPONSE_PARSE_WARNING",message="Incomplete response"))
+        p["issues"].append(dict(code="RESPONSE_TRUNCATED",message="Incomplete response"))
         ref=dict(id="ref",metadata=self.ref,verification={})
         result,_=compare_evidence(ref,PerceptionV2.model_validate(p),{},None,"im")
         self.assertTrue(result["invalid"])

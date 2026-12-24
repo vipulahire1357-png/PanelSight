@@ -129,66 +129,110 @@ def display_perception(primary, adaptive, spatial=None):
         devices[parent][side].append(obs)
     return PerceptionV2.model_validate(data)
 
-def reference_complete(primary, verified, spatial=None, adaptive=None):
-    """Validate the effective electrical configuration without discarding source evidence."""
-    fatal = {"RESPONSE_TRUNCATED", "RESPONSE_PARSE_WARNING", "LIMIT_EXCEEDED"}
-    if (primary.status == ProcessingStatus.ERROR or not primary.image or
-            primary.raw_provider_evidence.truncated or not primary.raw_provider_evidence.parsed or
-            any(i.code.value in fatal for i in primary.issues)):
-        return False
-    structural_paths = {"devices", "unassigned", "issues"}
-    for d in primary.devices + primary.partial_devices:
-        structural_paths.add(d.source_path)
-        structural_paths.update(d.source_path + "." + field for field in ("rows", "upper", "lower", "unassigned"))
-    if any(i.code.value in ("MISSING_FIELD", "INVALID_FIELD", "MALFORMED_OBSERVATION")
-           and i.source_path in structural_paths for i in primary.issues):
-        return False
-    if not verified.devices or verified.partial_devices or verified.unassigned:
-        return False
-    from inspection_engine.v2_devices import GROUPING_EVIDENCE
-    from .comparison import supported_ferrule
-    spatial = spatial.model_dump(mode="json") if hasattr(spatial, "model_dump") else spatial
-    for d in verified.devices:
-        label = d.device_id
-        if (not d.device.box_valid or d.boundary != "clear" or d.visibility.status != "visible" or
-                d.device_type in ("unknown", "other") or d.unassigned or
-                d.boundary_evidence not in GROUPING_EVIDENCE.get(d.device_type, ()) or
-                any(i.value=="AMBIGUOUS_DEVICE_BOUNDARY" for i in d.issues) or
-                label.association != "provider_observed" or label.label_visibility != "present" or
-                not label.box_valid or label.status != "ok" or not label.text):
-            return False
-        for side in ("upper", "lower"):
-            ferrules, state = getattr(d, side), getattr(d.rows, side)
-            if state not in ("present", "empty") or (state == "present") != bool(ferrules):
-                return False
-            if any(not f.box_valid or f.status != "ok" or not f.text or
-                   not supported_ferrule(f,d.obs_id,side,spatial,adaptive)
-                   for f in ferrules):
-                return False
-    return True
+class ReferenceGenerationError(ValueError):
+    """A safe, actionable reference-generation message."""
 
-async def generate_reference(data, client, config):
-    """Return validated evidence, verification and a deterministic JPEG annotation."""
-    # A lossless internal PNG can exceed the original upload's byte limit.
+
+def reference_complete(primary):
+    """Check essential extraction only. Uncertain observations remain in the evidence."""
+    if (primary.status == ProcessingStatus.ERROR or not primary.image or
+            not primary.raw_provider_evidence.parsed or primary.raw_provider_evidence.truncated or
+            any(i.code.value in {"RESPONSE_TRUNCATED", "LIMIT_EXCEEDED"} for i in primary.issues)):
+        return False
+    return any(d.device.box_valid and (d.device_type != "unknown" or
+               d.boundary_evidence in {"physical_structure", "integrated_poles", "independent_holder"})
+               for d in [*primary.devices, *primary.partial_devices])
+
+
+async def generate_reference(data, client, config, *, verify=False):
+    """Extract storable reference data. Extra verification is optional."""
     internal = config.model_copy(update={"max_file_mb": max(config.max_file_mb, (len(data) + 1024) / 1024**2)})
     engine = AdvancedInspectionEngine(internal, client=client)
     deadline = time.monotonic() + config.total_deadline_s
-    result = await engine.inspect(data, AdvancedInspectionOptions(name="crop.png", annotate=False))
+    result = await engine.inspect(data, AdvancedInspectionOptions(
+        name="crop.png", annotate=False, allow_quality_warnings=True))
     p = PerceptionV2.model_validate(result.perception.model_dump(mode="json"))
-    if p.status == ProcessingStatus.ERROR or not p.image or not (p.devices or p.partial_devices):
-        raise ValueError(p.error.message if p.error else "No valid device evidence was returned.")
-    spatial = await asyncio.to_thread(analyze_spatial, p, image=data)
-    verification = await verify_existing(p, spatial, data, AdaptiveConfig(enabled=True),
-        client=client, deadline=deadline, secrets=config.secrets())
-    verification.require_integrity()
-    verified = display_perception(p, verification.model_dump(mode="json"), spatial)
-    annotated = await asyncio.to_thread(annotate_v2, result.original_rgb, verified)
+    if p.status == ProcessingStatus.ERROR or not p.image:
+        code = p.error.code if p.error else ""
+        if code.startswith("abby_") or code == "config_error":
+            raise ReferenceGenerationError("ABBY inference failed. Retry reference generation.")
+        if code.startswith("image_") or code == "recapture_required":
+            raise ReferenceGenerationError("Unable to read submitted image.")
+        raise ReferenceGenerationError("Unable to process reference data.")
+    if not reference_complete(p):
+        if not p.raw_provider_evidence.parsed or p.raw_provider_evidence.truncated or any(
+                i.code.value in {"RESPONSE_TRUNCATED", "LIMIT_EXCEEDED"} for i in p.issues):
+            raise ReferenceGenerationError("Unable to process reference data.")
+        raise ReferenceGenerationError("No electrical device detected.")
+    verification = {"spatial": {}, "adaptive": {}}
+    spatial = None
+    # Spatial analysis and targeted verification may improve later comparison.
+    # Their failure cannot invalidate the primary extraction.
+    try:
+        spatial = await asyncio.to_thread(analyze_spatial, p, image=data)
+        verification["spatial"] = spatial.model_dump(mode="json")
+        if verify:
+            adaptive = await verify_existing(p, spatial, data, AdaptiveConfig(enabled=True),
+                client=client, deadline=deadline, secrets=config.secrets())
+            adaptive.require_integrity()
+            verification["adaptive"] = adaptive.model_dump(mode="json")
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Optional reference verification failed (%s)", type(exc).__name__)
+    try:
+        effective = display_perception(p, verification["adaptive"], verification["spatial"])
+    except (ValueError, KeyError, TypeError) as exc:
+        import logging
+        logging.getLogger(__name__).warning("Optional reference projection failed (%s)", type(exc).__name__)
+        effective = p
+    annotated = await asyncio.to_thread(annotate_v2, result.original_rgb, effective)
     ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 94])
     if not ok:
-        raise ValueError("Could not encode the reference annotation.")
-    incomplete = not reference_complete(p, verified, spatial, verification.model_dump(mode="json"))
-    return (p.model_dump(mode="json"), {"spatial": spatial.model_dump(mode="json"),
-            "adaptive": verification.model_dump(mode="json")}, buf.tobytes(), incomplete)
+        raise ReferenceGenerationError("Unable to save Golden Reference.")
+    return p.model_dump(mode="json"), verification, buf.tobytes(), False
+
+
+async def recover_reference(data, metadata, verification, config):
+    """Reuse a usable stored extraction during an explicit failed-reference retry."""
+    from inspection_engine.image_processing import load_image
+    from .storage import digest
+    try:
+        p = PerceptionV2.model_validate(metadata)
+        if not reference_complete(p) or p.image.sha256 != digest(data):
+            return None
+        loaded = await asyncio.to_thread(load_image, data, settings=config, name="crop.png")
+    except (ValueError, TypeError, OSError):
+        return None
+    # Keep the original extraction and optional evidence. Only use sealed,
+    # source-bound verification for the derived annotation.
+    effective = p
+    try:
+        if verification and verification.get("adaptive") and not verification.get("spatial"):
+            raise ValueError("Adaptive evidence has no spatial source")
+        if verification and verification.get("spatial"):
+            from spatial_engine.engine import load_spatial_evidence, source_ref
+            spatial = load_spatial_evidence(verification["spatial"])
+            if spatial.source != source_ref(p):
+                raise ValueError("Spatial source mismatch")
+            adaptive = verification.get("adaptive") or {}
+            if adaptive:
+                from adaptive_verification.schemas import VerificationEvidence
+                from adaptive_verification.reconcile import validate_plan_source
+                evidence = VerificationEvidence.model_validate(adaptive)
+                evidence.require_integrity()
+                validate_plan_source(evidence.plan, p, spatial)
+            effective = display_perception(p, adaptive, spatial)
+    except Exception as exc:
+        import logging
+        logging.getLogger(__name__).warning("Stored optional reference evidence unavailable (%s)", type(exc).__name__)
+        # Preserve the unusable optional evidence without exposing it to comparison.
+        verification = {"spatial": {}, "adaptive": {}, "previous_optional_evidence": verification}
+    annotated = await asyncio.to_thread(annotate_v2, loaded.as_array(), effective)
+    ok, buf = cv2.imencode(".jpg", annotated, [cv2.IMWRITE_JPEG_QUALITY, 94])
+    if not ok:
+        raise ReferenceGenerationError("Unable to save Golden Reference.")
+    return p.model_dump(mode="json"), verification or {"spatial": {}, "adaptive": {}}, buf.tobytes(), False
+
 
 async def open_client(config):
     return await AbbyClient(config).open()

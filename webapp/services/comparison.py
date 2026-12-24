@@ -159,16 +159,16 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
     terminal_codes={}
     entries=list(slot_values.items())
     for i,(ka,(a,b)) in enumerate(entries):
-        if not b or a.status!="ok" or b.status!="ok": continue
+        if not b or a.status!="ok" or b.status!="ok" or not a.text or not b.text: continue
         for kb,(c,e) in entries[i+1:]:
-            if (e and c.status==e.status=="ok" and normalize(a.text)!=normalize(c.text)
+            if (e and c.status==e.status=="ok" and c.text and e.text and normalize(a.text)!=normalize(c.text)
                 and compare(a.text,e.text)=="match" and compare(c.text,b.text)=="match"):
                 ident=tuple(sorted((ka,kb)))
                 terminal_codes[ka]=terminal_codes[kb]=("SWAPPED_FERRULES",ident)
     for ka,(a,b) in entries:
-        if not b or b.status!="ok" or ka in terminal_codes or compare(a.text,b.text)!="mismatch": continue
-        sources=[(kb,c,e) for kb,(c,e) in entries if compare(c.text,b.text)=="match"]
-        observations=[v for _,(_,v) in entries if v and compare(v.text,b.text)=="match"]
+        if not b or a.status!="ok" or b.status!="ok" or ka in terminal_codes or compare(a.text,b.text)!="mismatch": continue
+        sources=[(kb,c,e) for kb,(c,e) in entries if c.status=="ok" and compare(c.text,b.text)=="match"]
+        observations=[v for _,(_,v) in entries if v and v.status=="ok" and compare(v.text,b.text)=="match"]
         if len(sources)==len(observations)==1:
             kb,c,e=sources[0]
             if kb!=ka and e is None:
@@ -183,7 +183,8 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
             if b.obs_id<=a.obs_id or b.obs_id not in pairs: continue
             bo=byid[pairs[b.obs_id]]
             vals=[a.device_id, b.device_id, ao.device_id, bo.device_id]
-            if (all(v.status=="ok" and v.text for v in vals) and
+            if (all(v.status=="ok" and v.text and v.box_valid and v.label_visibility=="present"
+                    and v.association=="provider_observed" for v in vals) and
                 normalize(a.device_id.text)!=normalize(b.device_id.text) and
                 compare(a.device_id.text,bo.device_id.text)=="match" and
                 compare(b.device_id.text,ao.device_id.text)=="match"):
@@ -191,7 +192,7 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
     for d in rd:
         if d.obs_id not in pairs:
             projected=None
-            if reliable and len(pairs)>=2:
+            if usable(d) and d.device_type not in ("unknown","other") and reliable and len(pairs)>=2:
                 projected=[round(v) for v in sim.box(d.device.box_px)]
                 if any(overlap(projected,x.device.box_px)>.2 for x in od): projected=None
             absence("device",d.obs_id,d.obs_id,d.device_type,d.device.box_px,projected,"Device")
@@ -212,11 +213,14 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
             key=swaps[d.obs_id]
             finding("SWAPPED_DEVICE_LABELS",key,d.obs_id,a.text,b.text,a.box_px,b.box_px,"Device Label")
             row(d.obs_id,"Device Label",a.text,b.text,"Swapped Device Labels",a.box_px,b.box_px,"SWAPPED_DEVICE_LABELS")
-        elif not b.box_valid and a.status=="ok" and a.box_valid:
+        elif (not b.box_valid and a.status=="ok" and a.box_valid and
+              a.label_visibility=="present" and a.association=="provider_observed"):
             projected=project_box(a.box_px,d.device.box_px,x.device.box_px)
             absence("device_label",d.obs_id,d.obs_id,a.text,a.box_px,projected,"Device Label")
             row(d.obs_id,"Device Label",a.text,None,"Incomplete",a.box_px)
-        elif a.status=="ok" and b.status=="ok":
+        elif (a.status==b.status=="ok" and a.box_valid and b.box_valid and
+              a.label_visibility==b.label_visibility=="present" and
+              a.association==b.association=="provider_observed"):
             cmp=compare(a.text,b.text)
             code="WRONG_DEVICE_LABEL" if cmp=="mismatch" else None
             if code: finding(code,d.obs_id,d.obs_id,a.text,b.text,a.box_px,b.box_px,"Device Label")
@@ -234,11 +238,16 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                 if a is None:
                     # Additional ferrule must be on a verified side with a complete expected row.
                     if (getattr(d.rows,side) in ("present","empty") and getattr(x.rows,side)=="present"
-                        and len(ob)>len(er) and all(q.observed is not None for q in aligned if q.expected is not None)):
+                        and len(er)==len(getattr(d,side)) and not d.unassigned and not r.unassigned and
+                        not r.partial_devices and len(ob)>len(er) and
+                        all(q.observed is not None for q in aligned if q.expected is not None)):
                         finding("EXTRA_FERRULE",[d.obs_id,side,b.obs_id],d.obs_id,None,b.text,None,b.box_px,label,
                                 project_box(b.box_px,x.device.box_px,d.device.box_px))
                         row(d.obs_id,label,None,b.text,"Extra Ferrule",None,b.box_px,"EXTRA_FERRULE")
                     else: gaps.append("Provide a clearer terminal view.")
+                    continue
+                if a.status!="ok" or not a.text:
+                    row(d.obs_id,label,a.text,b.text if b else None,"Incomplete",a.box_px,b.box_px if b else None)
                     continue
                 if b is None:
                     slot=(d.obs_id,side,a.obs_id)
@@ -256,7 +265,8 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                         else:
                             row(d.obs_id,label,a.text,None,CODES[code],a.box_px,None,code)
                         continue
-                    if len(ob)!=len(getattr(x,side)):
+                    if (len(ob)!=len(getattr(x,side)) or len(er)!=len(getattr(d,side)) or
+                            d.unassigned or r.unassigned or r.partial_devices):
                         row(d.obs_id,label,a.text,None,"Incomplete",a.box_px)
                         continue
                     projected=project_box(a.box_px,d.device.box_px,x.device.box_px)
@@ -305,7 +315,8 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
     for d in od:
         if d.obs_id in matched: continue
         # Only classify an extra device inside reliably projected reference coverage.
-        if reliable and len(pairs)>=2 and sim and usable(d):
+        if (reliable and len(pairs)>=2 and sim and usable(d) and not r.partial_devices and
+                not r.unassigned and all(usable(v) and v.device_type not in ("unknown","other") for v in rd)):
             c=math.cos(sim.theta); s=math.sin(sim.theta)
             x=(d.device.box_px[0]+d.device.box_px[2])/2-sim.tx
             y=(d.device.box_px[1]+d.device.box_px[3])/2-sim.ty

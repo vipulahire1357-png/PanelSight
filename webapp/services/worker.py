@@ -62,51 +62,75 @@ def finish(job_id, token):
         job.save()
 
 async def run_job_async(job_id, token):
+    from .perception import recover_reference, ReferenceGenerationError
     cfg = engine_settings()
     semaphore = asyncio.Semaphore(cfg.max_concurrency)
     client = None
+    client_error = None
+    client_lock = asyncio.Lock()
+
     async def db(fn, *args):
         return await sync_to_async(fn, thread_sensitive=True)(*args)
+
+    async def get_client():
+        nonlocal client, client_error
+        async with client_lock:
+            if client_error:
+                raise client_error
+            if client is None:
+                try:
+                    client = await open_client(cfg)
+                except Exception as exc:
+                    client_error = exc
+                    raise
+            return client
+
     async def pulse():
         while True:
             await asyncio.sleep(20)
             if not await db(heartbeat, job_id, token):
                 return
+
     async def process(ref_id):
         async with semaphore:
             ref = await db(begin_image, ref_id, job_id, token)
             if not ref:
                 return
+            stage = "read"
             try:
                 data = await asyncio.to_thread(read_evidence, ref.crop_path, ref.crop_sha256)
-                metadata, verification, annotation, incomplete = await generate_reference(data, client, cfg)
+                stage = "process"
+                result = None
+                if ref.metadata:
+                    result = await recover_reference(data, ref.metadata, ref.verification, cfg)
+                if result is None:
+                    try:
+                        active_client = await get_client()
+                    except Exception as exc:
+                        raise ReferenceGenerationError("ABBY inference failed. Retry reference generation.") from exc
+                    result = await generate_reference(data, active_client, cfg)
+                metadata, verification, annotation, _ = result
+                stage = "save"
                 path = f"{ref.id}/annotated-{uuid.uuid4().hex}.jpg"
                 await asyncio.to_thread(write_evidence, path, annotation)
                 values = dict(metadata=metadata, verification=verification, annotated_path=path,
                     annotated_sha256=digest(annotation), engine_version=ENGINE_VERSION,
-                    schema_version=metadata["schema_version"],
-                    state=ReferenceImage.State.FAILED if incomplete else ReferenceImage.State.COMPLETED,
-                    error="Evidence requires review. Retry with a clearer crop if needed." if incomplete else "",
-                    generated_at=timezone.now())
+                    schema_version=metadata["schema_version"], state=ReferenceImage.State.COMPLETED,
+                    error="", generated_at=timezone.now())
+                await db(save_result, ref_id, job_id, token, values)
             except Exception as exc:
-                from inspection_engine.redaction import redact
-                log.warning("Reference %s failed (%s)", ref_id, type(exc).__name__)
-                values = dict(state=ReferenceImage.State.FAILED, error=redact(str(exc), cfg.secrets())[:500])
-            await db(save_result, ref_id, job_id, token, values)
+                log.warning("Reference %s failed at %s (%s)", ref_id, stage, type(exc).__name__)
+                message = (str(exc) if isinstance(exc, ReferenceGenerationError) else
+                           "Unable to read submitted image." if stage == "read" else
+                           "Unable to save Golden Reference." if stage == "save" else
+                           "Unable to process reference data.")
+                await db(save_result, ref_id, job_id, token,
+                         dict(state=ReferenceImage.State.FAILED, error=message))
+
     task = asyncio.create_task(pulse())
     try:
         ids = await db(queued_ids, job_id)
-        try:
-            client = await open_client(cfg)
-            await asyncio.gather(*(process(i) for i in ids))
-        except Exception as exc:
-            from inspection_engine.redaction import redact
-            for ref_id in ids:
-                await db(save_result, ref_id, job_id, token, dict(state=ReferenceImage.State.FAILED,
-                    error=redact(str(exc), cfg.secrets())[:500]))
-        finally:
-            if client:
-                await client.aclose()
+        await asyncio.gather(*(process(i) for i in ids))
         await db(finish, job_id, token)
     finally:
         task.cancel()
@@ -114,6 +138,8 @@ async def run_job_async(job_id, token):
             await task
         except asyncio.CancelledError:
             pass
+        if client:
+            await client.aclose()
 
 def run_job(job_id):
     close_old_connections()
@@ -137,4 +163,3 @@ def resume_pending():
         Q(state=ProcessingJob.State.PROCESSING, lease_until__lt=timezone.now())).values_list("id", flat=True)
     for job_id in ids:
         dispatch(job_id)
-

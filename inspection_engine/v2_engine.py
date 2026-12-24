@@ -37,6 +37,7 @@ class AdvancedInspectionOptions:
     color_space: str | None = None
     name: str | None = None
     annotate: bool = True
+    allow_quality_warnings: bool = False
     ignore_regions: tuple[tuple[float, float, float, float], ...] = ()
 
     def __post_init__(self) -> None:
@@ -135,7 +136,7 @@ class AdvancedInspectionEngine(InspectionEngine):
                                                 clipped_fraction=q.clipped_fraction, dark_fraction=q.dark_fraction,
                                                 warnings=q.warnings)
             from .quality_policy import recapture_reason
-            if reason := recapture_reason(result.image_quality):
+            if not options.allow_quality_warnings and (reason := recapture_reason(result.image_quality)):
                 raise ImageRecaptureRequired(reason)
             if self._client is None:
                 raise RuntimeError("Engine client not initialized")

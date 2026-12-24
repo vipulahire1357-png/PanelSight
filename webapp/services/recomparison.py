@@ -41,7 +41,17 @@ def recompute(batch_id, apply=False):
         refs={r["id"]:r for r in batch.reference_snapshot}
         for ref in refs.values():
             read_evidence(ref["crop_path"],ref["crop_sha256"])
-            p,_,_=validate_perception(ref["metadata"],ref["verification"]["spatial"],ref["verification"]["adaptive"])
+            p=PerceptionV2.model_validate(ref["metadata"])
+            from .perception import reference_complete
+            if not reference_complete(p): raise ValueError("Invalid stored reference.")
+            optional=ref["verification"]
+            if optional.get("spatial"):
+                spatial=load_spatial_evidence(optional["spatial"])
+                if spatial.source!=source_ref(p): raise ValueError("Reference spatial source mismatch.")
+                if optional.get("adaptive"):
+                    adaptive=VerificationEvidence.model_validate(optional["adaptive"])
+                    adaptive.require_integrity()
+                    validate_plan_source(adaptive.plan,p,spatial)
             if p.image.sha256!=ref["crop_sha256"]: raise ValueError("Reference image identity mismatch.")
         reports=[]
         for image in batch.images.order_by("created_at","id"):

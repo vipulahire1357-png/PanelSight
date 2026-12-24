@@ -33,4 +33,4 @@ class Command(BaseCommand):
             from inspection_engine.redaction import redact
             raise CommandError(redact(str(exc), cfg.secrets())[:500]) from None
         self.stdout.write(f"Live ABBY response validated. Devices: {metadata['device_count']}. "
-                          f"Evidence requires review: {incomplete}.")
+                          f"Essential processing completed: {not incomplete}.")

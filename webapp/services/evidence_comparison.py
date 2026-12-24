@@ -5,13 +5,13 @@ from .perception import display_perception
 
 def compare_evidence(ref, primary, adaptive, spatial, image_id):
     observed=display_perception(primary,adaptive,spatial)
-    expected=display_perception(ref["metadata"],ref["verification"].get("adaptive",{}),ref["verification"].get("spatial"))
+    expected=display_perception(ref["metadata"],ref["verification"].get("adaptive",{}),(ref["verification"].get("spatial") or None))
     report=compare_image(expected.model_dump(mode="json"),observed.model_dump(mode="json"),ref["id"],image_id,
-        adaptive,ref["verification"].get("spatial"),spatial,ref["verification"].get("adaptive"))
+        adaptive,(ref["verification"].get("spatial") or None),spatial,ref["verification"].get("adaptive"))
     issues={i.code.value for i in primary.issues}
     reference=PerceptionV2.model_validate(ref["metadata"])
     reference_issues={i.code.value for i in reference.issues}
-    fatal_codes={"RESPONSE_TRUNCATED","RESPONSE_PARSE_WARNING","LIMIT_EXCEEDED"}
+    fatal_codes={"RESPONSE_TRUNCATED","LIMIT_EXCEEDED"}
     fatal=bool((issues | reference_issues) & fatal_codes or
                primary.raw_provider_evidence.truncated or reference.raw_provider_evidence.truncated or
                not primary.raw_provider_evidence.parsed or not reference.raw_provider_evidence.parsed or

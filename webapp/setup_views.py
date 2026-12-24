@@ -139,8 +139,18 @@ def vertical_detail(request, pk):
     v = get_object_or_404(Vertical.objects.select_related("project"), pk=pk)
     refs = list(v.references.exclude(state=ReferenceImage.State.PREPARED).order_by("created_at"))
     for ref in refs:
-        if ref.metadata and ref.verification.get("adaptive"):
-            ref.metadata = display_perception(ref.metadata, ref.verification["adaptive"], ref.verification.get("spatial")).model_dump(mode="json")
+        messages = {"ABBY inference failed. Retry reference generation.", "Unable to read submitted image.",
+                    "No electrical device detected.", "Unable to process reference data.",
+                    "Unable to save Golden Reference."}
+        ref.failure_message = ref.error if ref.error in messages else "Reference generation failed. Retry reference generation."
+        if ref.metadata and (ref.verification.get("adaptive") or ref.verification.get("spatial")):
+            try:
+                ref.metadata = display_perception(ref.metadata, ref.verification.get("adaptive") or {},
+                                                  ref.verification.get("spatial") or None).model_dump(mode="json")
+            except (ValueError, KeyError, TypeError):
+                # A failed legacy record may contain incomplete evidence.
+                pass
+        ref.detected_count = len(ref.metadata.get("devices", [])) + len(ref.metadata.get("partial_devices", []))
     return render(request, "webapp/setup/vertical_detail.html", {"vertical": v, "references": refs,
         "jobs": v.jobs.filter(state__in=[ProcessingJob.State.PARTIAL, ProcessingJob.State.FAILED])})
 

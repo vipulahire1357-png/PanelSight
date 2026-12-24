@@ -34,7 +34,7 @@ class EngineDetailTests(SimpleTestCase):
                                                         "finish_reason":"stop"}]})
         async def run():
             async with AbbyClient(cfg, transport=httpx.MockTransport(handler)) as client:
-                return await generate_reference(image_bytes(), client, cfg)
+                return await generate_reference(image_bytes(), client, cfg, verify=True)
         primary, evidence, _, _ = asyncio.run(run())
         self.assertGreater(len(requests), 1)
         self.assertIsNone(primary["devices"][0]["upper"][0]["text"])

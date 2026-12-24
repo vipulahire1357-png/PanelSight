@@ -70,20 +70,20 @@ class ElectricalEvidenceTests(SimpleTestCase):
         raw=primary_response()
         raw["devices"][0]["label"]["label_surface"]="background"
         primary, ev, _, incomplete=asyncio.run(generate(raw))
-        self.assertTrue(incomplete)
+        self.assertFalse(incomplete)
         effective=display_perception(primary,ev["adaptive"],ev["spatial"])
         self.assertIsNone(effective.devices[0].device_id.text)
         self.assertEqual(effective.devices[0].device_id.label_visibility,"uncertain")
         self.assertEqual(primary["devices"][0]["device_id"]["text"],"Q1")
 
-    def test_unresolved_electrical_observation_blocks_reference(self):
+    def test_unresolved_electrical_observation_is_preserved_without_blocking_generation(self):
         raw=primary_response()
         extra=copy.deepcopy(raw["devices"][0]["upper"][0])
         extra.update(kind="ferrule",row="unassigned",text="EXTRA")
         extra["box"]=[20,20,70,80]
         raw["unassigned"]=[extra]
         p,ev,_,incomplete=asyncio.run(generate(raw))
-        self.assertTrue(incomplete)
+        self.assertFalse(incomplete)
         self.assertTrue(display_perception(p,ev["adaptive"],ev["spatial"]).unassigned)
 
     def test_accepted_association_retains_expected_and_extra_ferrules(self):
@@ -130,13 +130,13 @@ class ElectricalEvidenceTests(SimpleTestCase):
         p,ev,_,_=asyncio.run(generate(primary_response()))
         primary=PerceptionV2.model_validate(p)
         effective=display_perception(primary,ev["adaptive"],ev["spatial"])
-        self.assertTrue(reference_complete(primary,effective))
+        self.assertTrue(reference_complete(primary))
         primary.raw_provider_evidence.truncated=True
-        self.assertFalse(reference_complete(primary,effective))
+        self.assertFalse(reference_complete(primary))
         primary.raw_provider_evidence.truncated=False
         primary.issues.append(type(primary.issues[0])(code="LIMIT_EXCEEDED",message="limit") if primary.issues else
             __import__("inspection_engine.v2_schemas",fromlist=["V2Issue"]).V2Issue(code="LIMIT_EXCEEDED",message="limit"))
-        self.assertFalse(reference_complete(primary,effective))
+        self.assertFalse(reference_complete(primary))
 
     def test_unassigned_physical_device_is_validated_as_a_device(self):
         raw=primary_response(True)
@@ -179,8 +179,9 @@ class ElectricalEvidenceTests(SimpleTestCase):
         obs=p["unassigned"][0]["obs_id"]
         adaptive=dict(decisions=[association_decision(obs,"D01","upper")])
         effective=display_perception(primary,adaptive,ev["spatial"])
-        self.assertTrue(reference_complete(primary,effective,ev["spatial"],adaptive))
-        self.assertFalse(reference_complete(primary,display_perception(primary,{},ev["spatial"]),ev["spatial"],{}))
+        self.assertTrue(reference_complete(primary))
+        self.assertTrue(reference_complete(primary))
+        self.assertTrue(display_perception(primary,{},ev["spatial"]).unassigned)
 
     def test_unassigned_device_can_be_an_extra(self):
         from webapp.services.comparison import compare_image
@@ -245,4 +246,3 @@ class ElectricalEvidenceTests(SimpleTestCase):
         effective=display_perception(p,ev["adaptive"],ev["spatial"])
         self.assertEqual(effective.devices[0].upper[0].text,"Q1-1")
         self.assertIsNone(p["devices"][0]["upper"][0]["text"])
-
