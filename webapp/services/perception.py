@@ -129,8 +129,35 @@ def display_perception(primary, adaptive, spatial=None):
         devices[parent][side].append(obs)
     return PerceptionV2.model_validate(data)
 
-class ReferenceGenerationError(ValueError):
-    """A safe, actionable reference-generation message."""
+class ElectricalExtractionError(ValueError):
+    """Essential electrical extraction could not be completed."""
+
+
+# Existing reference retry code also handles these errors.
+ReferenceGenerationError = ElectricalExtractionError
+
+
+async def extract_electrical(data, client, config):
+    """Common primary extraction for reference and inspection crops."""
+    from .storage import digest
+    internal = config.model_copy(update={"max_file_mb": max(config.max_file_mb, (len(data) + 1024) / 1024**2)})
+    engine = AdvancedInspectionEngine(internal, client=client)
+    result = await engine.inspect(data, AdvancedInspectionOptions(
+        name="crop.png", annotate=False, allow_quality_warnings=True))
+    p = PerceptionV2.model_validate(result.perception.model_dump(mode="json"))
+    if p.status == ProcessingStatus.ERROR or not p.image:
+        code = p.error.code if p.error else ""
+        if code.startswith("abby_") or code == "config_error":
+            raise ElectricalExtractionError("ABBY inference failed. Retry extraction.")
+        if code.startswith("image_") or code == "recapture_required":
+            raise ElectricalExtractionError("Unable to read submitted image.")
+        raise ElectricalExtractionError("Unable to process electrical extraction.")
+    if (p.image.sha256 != digest(data) or not p.raw_provider_evidence.parsed or
+        p.raw_provider_evidence.truncated or any(
+            i.code.value in {"RESPONSE_TRUNCATED", "LIMIT_EXCEEDED"} for i in p.issues)):
+        raise ElectricalExtractionError("Unable to process electrical extraction.")
+    # An inspection can legitimately contain no detected devices.
+    return result, p
 
 
 def reference_complete(primary):
@@ -146,32 +173,18 @@ def reference_complete(primary):
 
 async def generate_reference(data, client, config, *, verify=False):
     """Extract storable reference data. Extra verification is optional."""
-    internal = config.model_copy(update={"max_file_mb": max(config.max_file_mb, (len(data) + 1024) / 1024**2)})
-    engine = AdvancedInspectionEngine(internal, client=client)
     deadline = time.monotonic() + config.total_deadline_s
-    result = await engine.inspect(data, AdvancedInspectionOptions(
-        name="crop.png", annotate=False, allow_quality_warnings=True))
-    p = PerceptionV2.model_validate(result.perception.model_dump(mode="json"))
-    if p.status == ProcessingStatus.ERROR or not p.image:
-        code = p.error.code if p.error else ""
-        if code.startswith("abby_") or code == "config_error":
-            raise ReferenceGenerationError("ABBY inference failed. Retry reference generation.")
-        if code.startswith("image_") or code == "recapture_required":
-            raise ReferenceGenerationError("Unable to read submitted image.")
-        raise ReferenceGenerationError("Unable to process reference data.")
+    result, p = await extract_electrical(data, client, config)
     if not reference_complete(p):
-        if not p.raw_provider_evidence.parsed or p.raw_provider_evidence.truncated or any(
-                i.code.value in {"RESPONSE_TRUNCATED", "LIMIT_EXCEEDED"} for i in p.issues):
-            raise ReferenceGenerationError("Unable to process reference data.")
         raise ReferenceGenerationError("No electrical device detected.")
     verification = {"spatial": {}, "adaptive": {}}
     spatial = None
     # Spatial analysis and targeted verification may improve later comparison.
     # Their failure cannot invalidate the primary extraction.
     try:
-        spatial = await asyncio.to_thread(analyze_spatial, p, image=data)
-        verification["spatial"] = spatial.model_dump(mode="json")
         if verify:
+            spatial = await asyncio.to_thread(analyze_spatial, p, image=data)
+            verification["spatial"] = spatial.model_dump(mode="json")
             adaptive = await verify_existing(p, spatial, data, AdaptiveConfig(enabled=True),
                 client=client, deadline=deadline, secrets=config.secrets())
             adaptive.require_integrity()

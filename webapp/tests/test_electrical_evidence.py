@@ -19,7 +19,10 @@ def wall_label(text, box):
 
 async def generate(raw):
     async with client_for(raw) as client:
-        return await generate_reference(image_bytes(), client, config())
+        p,v,annotation,incomplete=await generate_reference(image_bytes(), client, config())
+    from spatial_engine import analyze_spatial
+    v["spatial"]=analyze_spatial(p,image=image_bytes()).model_dump(mode="json")
+    return p,v,annotation,incomplete
 
 
 def association_decision(obs_id, parent, side):

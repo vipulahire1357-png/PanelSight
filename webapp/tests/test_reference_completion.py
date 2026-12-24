@@ -67,7 +67,7 @@ class ReferenceCompletionTests(SimpleTestCase):
         self.assertEqual(v["adaptive"],{})
         self.assertTrue(perception.reference_complete(PerceptionV2.model_validate(p)))
         with patch.object(perception,"analyze_spatial",side_effect=RuntimeError("optional")):
-            p,v,_,incomplete=asyncio.run(generate(primary_response()))
+            p,v,_,incomplete=asyncio.run(generate(primary_response(),verify=True))
         self.assertFalse(incomplete)
         self.assertEqual(v["spatial"],{})
         # Real optional verification can require review without rejecting extraction.
@@ -205,4 +205,3 @@ class ReferenceWorkerTests(TransactionTestCase):
         report=aggregate_evidence([dict(image_id="image",reference_id="ref",state="completed",comparison=result)],
                                   [dict(id="ref")])
         self.assertNotEqual(report["verdict"],"MATCH")
-

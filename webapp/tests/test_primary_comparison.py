@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, patch
 
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.test import SimpleTestCase, TransactionTestCase, override_settings
+from django.urls import reverse
+from django.utils import timezone
 
 from inspection_engine import PerceptionV2
 from spatial_engine import analyze_spatial
@@ -18,7 +20,7 @@ from webapp.services.coverage import aggregate_evidence
 from webapp.services.evidence_comparison import safe_optional
 from webapp.services.recomparison import recompute
 from .fixtures import image_bytes, primary_response
-from .test_correspondence import terminal_fixture
+from .test_correspondence import terminal_fixture, box
 from .test_inspection import client_for, config, metadata
 
 
@@ -34,6 +36,19 @@ class PrimaryComparisonTests(SimpleTestCase):
     def verdict(self, result):
         return aggregate_evidence([dict(image_id="image",reference_id="ref",state="completed",
             comparison=result)],[dict(id="ref")])["verdict"]
+
+    def test_terminal_blocks_outside_secondary_geometry_gate_match(self):
+        reference=copy.deepcopy(self.ref)
+        for d,dx in zip(reference["devices"][:2],(100,110)):
+            for f in [*d["upper"],*d["lower"]]:
+                x,y,r,b=f["box_px"]
+                box(f,[x+dx,y,r+dx,b])
+        result=self.report(copy.deepcopy(reference),reference)
+        self.assertEqual(len(result["rows"]),26)
+        self.assertTrue(all(r["result"]=="Match" for r in result["rows"]))
+        self.assertEqual(result["findings"],[])
+        self.assertEqual(self.verdict(result),"MATCH")
+        self.assertFalse(any("association" in r["observation"].lower() for r in result["rows"]))
 
     def test_partial_body_with_visible_features_is_compared(self):
         observed=copy.deepcopy(self.ref)
@@ -89,22 +104,27 @@ class PrimaryComparisonTests(SimpleTestCase):
         self.assertGreater(sum(r["result"]=="Match" for r in result["rows"]),20)
         self.assertEqual(self.verdict(result),"DEFECT")
 
-    def test_physical_conflict_overrides_primary_association(self):
+    def test_primary_association_ignores_geometry_only_disagreement(self):
         p=PerceptionV2.model_validate(self.ref)
         f=p.devices[0].upper[0]
-        self.assertTrue(supported_ferrule(f,"D1","upper",None,None))
         spatial=dict(associations=[dict(obs_id=f.obs_id,status="conflicting")])
-        self.assertFalse(supported_ferrule(f,"D1","upper",spatial,None))
+        self.assertTrue(supported_ferrule(f,"D1","upper"))
+        result=compare_image(self.ref,self.ref,"ref","image",observed_spatial=spatial)
+        self.assertEqual(self.verdict(result),"MATCH")
+        visual=dict(decisions=[dict(obs_id=f.obs_id, finding=dict(connection_visible=True,
+            parent_device_obs_id="D2",row="lower"),tasks=[dict(task="association",
+            outcome="confirmed",review_required=False)])])
+        self.assertFalse(supported_ferrule(f,"D1","upper",visual))
 
-    def test_primary_side_contradiction_is_not_a_match_or_wrong_id(self):
+    def test_unverified_primary_association_stays_unresolved(self):
         observed=copy.deepcopy(self.ref)
         d=observed["devices"][0]
-        d["upper"][0]["box_px"]=d["lower"][0]["box_px"]
-        d["upper"][0]["box_ai"]=d["lower"][0]["box_ai"]
+        d["upper"][0].update(association="uncertain",parent_device_id=None,candidate_parent_device_id="D1")
         d["upper"][0]["text"]="WRONG-42"
         result=self.report(observed)
         self.assertNotIn("WRONG_FERRULE_ID",[f["code"] for f in result["findings"]])
         self.assertNotEqual(self.verdict(result),"MATCH")
+        self.assertFalse(any(r["observation"] in ("Upper association","Lower association") for r in result["rows"]))
 
     def test_invalid_optional_evidence_is_discarded(self):
         p=PerceptionV2.model_validate(self.ref)
@@ -155,6 +175,44 @@ class PrimaryWorkflowTests(TransactionTestCase):
              patch.object(inspection_worker,"open_client",open_mock):
             inspection_worker.run(batch.id)
         batch.refresh_from_db()
+
+    def test_uninspected_panel_keeps_project_neutral(self):
+        batch=self.batch()
+        self.run_batch(batch,primary_response())
+        page=self.client.get(reverse("inspection-results"),{"batch":batch.id})
+        group=list(page.context["groups"])[0]
+        self.assertEqual(group["quality"],"unknown")
+        self.assertEqual(group["panels"][0]["quality"],"match")
+
+    def test_result_hierarchy_preserves_sibling_status_and_uninspected_scope(self):
+        from webapp.inspection_models import InspectionComparison
+        self.ref.metadata=terminal_fixture(self.ref.metadata); self.ref.save()
+        batch=self.batch()
+        image=batch.images.get()
+        observed=copy.deepcopy(self.ref.metadata)
+        observed["devices"][1]["lower"][1]["text"]="WRONG-42"
+        comparison=compare_image(self.ref.metadata,observed,str(self.ref.id),str(image.id))
+        report=aggregate_evidence([dict(image_id=str(image.id),reference_id=str(self.ref.id),
+            state="completed",comparison=comparison)],batch.reference_snapshot)
+        report["reference_snapshot_sha256"]=inspection.hash_json(batch.reference_snapshot)
+        InspectionComparison.objects.create(batch=batch,report=report,sha256=inspection.hash_json(report))
+        batch.state="completed"; batch.verdict=report["verdict"]; batch.summary=report["summary"]
+        batch.finished_at=timezone.now(); batch.save()
+        page=self.client.get(reverse("inspection-results"),{"batch":batch.id})
+        self.assertEqual(page.status_code,200)
+        group=list(page.context["groups"])[0]
+        self.assertEqual(group["quality"],"defect")
+        panel=group["panels"][0]
+        self.assertEqual(panel["quality"],"defect")
+        vertical=panel["rows"][0]
+        self.assertEqual(vertical["quality"],"defect")
+        devices=vertical["details"][0]["images"][0]["devices"]
+        self.assertEqual([d["quality"] for d in devices],["match","defect","match"])
+        self.assertEqual(sum(bool(r["code"]) for d in devices for r in d["rows"]),1)
+        self.assertContains(page,"Wrong Ferrule ID")
+        self.assertContains(page,'class="match"')
+        self.assertContains(page,'class="defect"')
+        self.assertContains(self.client.get(reverse("inspection")),"Wrong Ferrule ID (1)")
 
     def test_optional_failure_keeps_confirmed_results_and_offline_republication(self):
         batch=self.batch()
@@ -230,4 +288,3 @@ class PrimaryWorkflowTests(TransactionTestCase):
         batch.save(update_fields=["reference_snapshot"])
         with self.assertRaisesRegex(ValueError,"integrity"):
             recompute(batch.id,apply=True)
-

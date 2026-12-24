@@ -10,11 +10,10 @@ from django.db import close_old_connections, transaction
 from django.db.models import Q
 from django.utils import timezone
 from adaptive_verification import AdaptiveConfig, verify_existing
-from inspection_engine import AdvancedInspectionEngine, AdvancedInspectionOptions, PerceptionV2, ProcessingStatus
 from spatial_engine import analyze_spatial
 from ..inspection_models import InspectionBatch, InspectionImage, InspectionComparison
 from .references import engine_settings
-from .perception import open_client
+from .perception import open_client, extract_electrical
 from .storage import read_evidence
 from .inspection import hash_json
 from .comparison import verify_absences, apply_absences
@@ -28,23 +27,18 @@ def verification_targets(report, primary, spatial=None):
     """Select only unresolved observations in the compared electrical scope."""
     unresolved={r["device"] for r in report["rows"] if r["result"]=="Incomplete"}
     mapped={v for k,v in report["correspondence"].items() if k in unresolved}
-    targets=set(); tasks={}
-    associations={a["obs_id"]:a for a in (spatial or {}).get("associations",[])}
+    targets=set()
     for d in [*primary.devices,*primary.partial_devices]:
         if d.obs_id not in mapped:
             continue
         for o in d.observations():
-            association=associations.get(o.obs_id,{})
-            if o.kind=="ferrule" and association.get("status") in ("conflicting","ambiguous"):
-                targets.add(o.obs_id)
-                tasks[o.obs_id]=("association",)
             if (o.status!="ok" or not o.text or not o.box_valid or
                 o.association!="provider_observed" or (o.kind=="device_label" and o.label_visibility!="present")):
                 targets.add(o.obs_id)
     for o in primary.unassigned:
         if o.candidate_parent_device_id in mapped or (not o.candidate_parent_device_id and unresolved):
             targets.add(o.obs_id)
-    return targets,tasks
+    return targets
 
 
 def claim(batch_id, token):
@@ -105,15 +99,10 @@ async def run_async(batch_id, token):
                     await asyncio.to_thread(read_evidence, ref["crop_path"], ref["crop_sha256"])
                     await asyncio.to_thread(read_evidence,image.original_path,image.original_sha256)
                     data=await asyncio.to_thread(read_evidence,image.crop_path,image.crop_sha256)
-                    internal=cfg.model_copy(update={"max_file_mb":max(cfg.max_file_mb,(len(data)+1024)/1024**2)})
-                    engine=AdvancedInspectionEngine(internal,client=client)
                     deadline=time.monotonic()+cfg.total_deadline_s
-                    result=await engine.inspect(data,AdvancedInspectionOptions(name="crop.png",annotate=False,allow_quality_warnings=True))
-                    p=PerceptionV2.model_validate(result.perception.model_dump(mode="json"))
-                    if (p.status==ProcessingStatus.ERROR or not p.image or p.image.sha256 != image.crop_sha256 or
-                        not p.raw_provider_evidence.parsed or p.raw_provider_evidence.truncated or
-                        any(i.code.value in {"RESPONSE_TRUNCATED","LIMIT_EXCEEDED"} for i in p.issues)):
-                        raise ValueError("Invalid primary evidence.")
+                    result,p=await extract_electrical(data,client,cfg)
+                    if p.image.sha256 != image.crop_sha256:
+                        raise ValueError("Inspection image identity mismatch.")
                     spatial=None; evidence={}; absence=None
                     # Compare primary observations first. Supporting work is limited to unresolved scope.
                     report,observed=compare_evidence(ref,p,evidence,spatial,str(image.id))
@@ -123,11 +112,11 @@ async def run_async(batch_id, token):
                             spatial,_=checked_optional(p,candidate.model_dump(mode="json"))
                         except Exception as exc:
                             log.warning("Optional spatial analysis failed (%s)",type(exc).__name__)
-                        targets,tasks=verification_targets(report,p,spatial)
+                        targets=verification_targets(report,p,spatial)
                         if spatial and targets:
                             try:
                                 adaptive=await verify_existing(p,spatial,data,AdaptiveConfig(enabled=True),client=client,
-                                    deadline=deadline,secrets=cfg.secrets(),target_obs_ids=targets,required_tasks=tasks)
+                                    deadline=deadline,secrets=cfg.secrets(),target_obs_ids=targets)
                                 adaptive.require_integrity()
                                 spatial,evidence=checked_optional(p,spatial,adaptive.model_dump(mode="json"))
                             except Exception as exc:

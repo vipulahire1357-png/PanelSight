@@ -254,12 +254,16 @@ class ComparisonTests(SimpleTestCase):
             SimpleNamespace(target_id="0",outcome="confirmed_empty")]),"reference","image")
         self.assertEqual(self.codes(result),["MISSING_DEVICE"])
 
-    def test_spatial_conflict_cannot_confirm_a_ferrule_mismatch(self):
+    def test_verified_physical_conflict_cannot_confirm_a_ferrule_mismatch(self):
         r=self.single(); o=copy.deepcopy(r); ferrule=o["devices"][0]["upper"][0]
         ferrule["text"]="F99"
-        spatial={"associations":[{"obs_id":ferrule["obs_id"],"status":"conflicting",
-            "selected_parent_device_id":None,"selected_row":None}]}
-        result=compare_image(r,o,"ref","image",observed_spatial=spatial)
+        spatial={"associations":[{"obs_id":ferrule["obs_id"],"status":"conflicting"}]}
+        primary=compare_image(r,o,"ref","image",observed_spatial=spatial)
+        self.assertIn("WRONG_FERRULE_ID",self.codes(primary))
+        visual={"decisions":[{"obs_id":ferrule["obs_id"],
+            "finding":{"connection_visible":True,"parent_device_obs_id":"D99","row":"lower"},
+            "tasks":[{"task":"association","outcome":"confirmed","review_required":False}]}]}
+        result=compare_image(r,o,"ref","image",verification=visual,observed_spatial=spatial)
         self.assertNotIn("WRONG_FERRULE_ID",self.codes(result))
         self.assertTrue(result["gaps"])
 

@@ -36,7 +36,7 @@ def state_name(state):
             "incomplete":"Incomplete","failed":"Processing Failed"}.get(state,state)
 
 def batch_row(b):
-    return dict(batch=b, state=state_name(b.state), url=batch_url(b), count=b.images.count(),
+    return dict(batch=b, quality=quality(b.verdict), status=status_label(b.verdict), state=state_name(b.state), url=batch_url(b), count=b.images.count(),
                 summary=b.summary or "Processing is pending.", can_retry=b.images.filter(state="failed").exists())
 
 @require_GET
@@ -151,10 +151,44 @@ def reference_file(request,batch_id,ref_id):
 def quality(verdict):
     return {"MATCH":"match","DEFECT":"defect"}.get(verdict,"unknown")
 
+def status_label(verdict):
+    return {"MATCH":"Match","DEFECT":"Defect"}.get(verdict,"Not evaluated")
+
+
 def aggregate(verdicts):
     if "DEFECT" in verdicts: return "DEFECT"
     if verdicts and all(v=="MATCH" for v in verdicts): return "MATCH"
     return ""
+
+def observation_counts(report):
+    """Count electrical slots once across photographs, excluding diagnostic slots."""
+    required=set(); matched=set(); defective=set(); resolved=set()
+    for image in report.get("images",[]):
+        view=image.get("comparison") or {}
+        rid=image["reference_id"]
+        slots={slot for values in view.get("required_slots",{}).values() for slot in values
+               if not (slot.endswith(":unknown") or ":unassigned:" in slot or
+                       slot.startswith(("unassigned:","unlocated:")))}
+        required.update((rid,slot) for slot in slots)
+        for row in view.get("rows",[]):
+            slot=row.get("slot")
+            if not slot or slot not in slots: continue
+            key=(rid,slot)
+            if row.get("code"):
+                defective.add(key); resolved.add(key)
+                if row["code"]=="MISSING_DEVICE":
+                    resolved.update((rid,s) for s in view["required_slots"].get(row["device"],[]) if s in slots)
+            elif row["result"]=="Match":
+                matched.add(key); resolved.add(key)
+    return dict(total=len(required),matched=len(matched-defective),
+                defects=len(report.get("findings",[])),unresolved=len(required-resolved))
+
+def batch_counts(b):
+    from .inspection_models import InspectionComparison
+    try: comparison=b.comparison
+    except InspectionComparison.DoesNotExist: return None
+    if comparison.sha256 != service.hash_json(comparison.report): return None
+    return observation_counts(comparison.report)
 
 def details(b):
     try: report=b.comparison.report
@@ -167,9 +201,20 @@ def details(b):
     for im in report["images"]:
         ref_id=im["reference_id"]; image_id=im["image_id"]
         ref=next(r for r in b.reference_snapshot if r["id"]==ref_id)
-        g=groups.setdefault(ref_id,dict(name=ref["name"],images=[]))
+        coverage=report.get("coverage",{}).get(ref_id,{})
+        findings=[f for f in report.get("findings",[]) if f["reference_id"]==ref_id]
+        counts={}
+        for f in findings: counts[f["name"]]=counts.get(f["name"],0)+1
+        verdict="DEFECT" if findings else "MATCH" if coverage.get("complete") else ""
+        g=groups.setdefault(ref_id,dict(name=ref["name"],images=[],quality=quality(verdict),
+            status=status_label(verdict),summary=", ".join(f"{n} ({c})" for n,c in sorted(counts.items())) or
+                ("No defects detected." if verdict=="MATCH" else "Electrical evidence remains unevaluated.")))
         devices={}
         for row in im.get("comparison",{}).get("rows",[]):
+            if row["observation"] in ("Upper association","Lower association","Ferrule association"):
+                continue
+            row=dict(row)
+            if row["observation"]=="Device": row["observation"]="Device Type"
             d=devices.setdefault(row["device"],dict(name=row["device"],rows=[],bad=False))
             d["rows"].append(row)
             if row.get("code"): d["bad"]=True
@@ -180,8 +225,14 @@ def details(b):
                 next((r["device"] for r in d["rows"]),""))
             d["quality"]="defect" if d["bad"] else combined or (
                 "match" if all(r["result"]=="Match" for r in d["rows"]) else "unknown")
-            d["summary"]=", ".join(sorted({r["result"] for r in d["rows"] if r.get("code")})) if d["bad"] else (
+            d["status"]={"match":"Match","defect":"Defect","unknown":"Not evaluated"}[d["quality"]]
+            device_id=d["rows"][0]["device"]
+            codes={r["result"] for other in report["images"] if other["reference_id"]==ref_id
+                   for r in other.get("comparison",{}).get("rows",[]) if r["device"]==device_id and r.get("code")}
+            d["summary"]=", ".join(sorted(codes)) if d["quality"]=="defect" else (
                 "No defects detected." if d["quality"]=="match" else "Electrical observations remain unevaluated.")
+        selected=next((d for d in devices.values() if d["quality"]=="defect"),next(iter(devices.values()),None))
+        if selected: selected["open"]=True
         g["images"].append(dict(id=image_id,devices=list(devices.values()),
             reference_url=reverse("inspection-reference-file",args=[b.id,ref_id]),
             image_url=reverse("inspection-image-file",args=[image_id])))
@@ -234,9 +285,26 @@ def results_page(request):
         pid=str(b.session.project_id)
         g=groups.setdefault(pid,dict(project=b.session.project,quality=quality(project_status[pid]),
             verdict=project_status[pid],summary=", ".join(sorted({b.summary for b in current.values() if str(b.session.project_id)==pid and b.verdict=="DEFECT"})),rows=[]))
-        g["rows"].append(dict(**batch_row(b),quality=quality(b.verdict),details=details(b),
+        g["rows"].append(dict(**batch_row(b),details=details(b),counts=batch_counts(b),
             panel_verdict=panel_status.get((pid,normalized(b.session.panel_id)),""),
             current=current[(b.session.project_id,normalized(b.session.panel_id),normalized(b.reference_vertical.vertical_id))].id==b.id))
+    for pid,g in groups.items():
+        panels_by_name={}
+        for row in g["rows"]:
+            name=row["batch"].session.panel_id
+            verdict=panel_status.get((pid,normalized(name)),"")
+            panel_group=panels_by_name.setdefault(name,dict(name=name,rows=[],quality=quality(verdict),
+                status=status_label(verdict)))
+            panel_group["rows"].append(row)
+        for name,panel_group in panels_by_name.items():
+            summaries=[b.summary for b in current.values() if str(b.session.project_id)==pid
+                and normalized(b.session.panel_id)==normalized(name) and b.verdict=="DEFECT"]
+            panel_group["summary"]=", ".join(sorted(set(summaries))) or (
+                "No defects detected." if panel_group["quality"]=="match" else "Electrical evidence remains unevaluated.")
+        g["panels"]=list(panels_by_name.values())
+        g["status"]=status_label(g["verdict"])
+        if not g["summary"]:
+            g["summary"]="No defects detected." if g["verdict"]=="MATCH" else "Electrical evidence remains unevaluated."
     return render(request,"webapp/inspection_results.html",dict(projects=projects.values(),panels=panels,
         verticals=verticals,project_id=str(project_id or ""),panel=panel,vertical=vertical,
         filter_data=[dict(project=str(b.session.project_id),panel=b.session.panel_id,vertical=b.reference_vertical.vertical_id) for b in all_batches],
