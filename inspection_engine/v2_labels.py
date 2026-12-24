@@ -75,4 +75,4 @@ def label_assessment(device: V2Device, *, partial: bool = False) -> str | None:
     return None
 
 
-GROUPED_TYPES = {"terminal_block", "mcb", "fuse"}
+GROUPED_TYPES = {"terminal_block", "mcb", "fuse", "vmr"}

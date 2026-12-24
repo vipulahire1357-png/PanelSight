@@ -140,7 +140,7 @@ def vertical_detail(request, pk):
     refs = list(v.references.exclude(state=ReferenceImage.State.PREPARED).order_by("created_at"))
     for ref in refs:
         if ref.metadata and ref.verification.get("adaptive"):
-            ref.metadata = display_perception(ref.metadata, ref.verification["adaptive"]).model_dump(mode="json")
+            ref.metadata = display_perception(ref.metadata, ref.verification["adaptive"], ref.verification.get("spatial")).model_dump(mode="json")
     return render(request, "webapp/setup/vertical_detail.html", {"vertical": v, "references": refs,
         "jobs": v.jobs.filter(state__in=[ProcessingJob.State.PARTIAL, ProcessingJob.State.FAILED])})
 

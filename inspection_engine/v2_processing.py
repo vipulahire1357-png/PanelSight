@@ -102,6 +102,13 @@ def process_hierarchy(data: dict[str, Any], result: PerceptionV2, width: int, he
         absence = False
         if kind == "device_label":
             visibility, area, absence = label_evidence(raw, text, path, issue, enum)
+            # Retain the provider's physical-surface assessment in existing issue evidence.
+            # Source paths are resolved to observation IDs after parsing.
+            surface = raw.get("label_surface")
+            if surface in ("background", "uncertain"):
+                issue(C.PROVIDER_ISSUE, path, "label_surface:" + surface, severity="info")
+            elif surface not in (None, "device"):
+                issue(C.INVALID_FIELD, path, "Invalid label surface")
         required_box = kind == "ferrule" or visibility == "present" or text is not None
         evidence = box(raw.get("box"), path, required_box)
         return V2Observation(
@@ -122,9 +129,18 @@ def process_hierarchy(data: dict[str, Any], result: PerceptionV2, width: int, he
         remaining_observations -= len(values)
         return values
 
+    # Some responses place a full physical device in the unassigned list.
+    # Parse it through the same device validation path, retaining its source path.
+    raw_devices = array(data["devices"], "devices", MAX_DEVICES)
+    raw_unassigned = array(data.get("unassigned"), "unassigned")
+    device_sources = [(f"devices[{i}]", raw) for i, raw in enumerate(raw_devices)]
+    device_sources += [(f"unassigned[{i}]", raw) for i, raw in enumerate(raw_unassigned)
+                       if isinstance(raw, dict) and raw.get("kind") == "device"]
+    if len(device_sources) > MAX_DEVICES:
+        issue(C.LIMIT_EXCEEDED, "devices")
+        device_sources = device_sources[:MAX_DEVICES]
     devices = []
-    for index, raw in enumerate(array(data["devices"], "devices", MAX_DEVICES)):
-        path = f"devices[{index}]"
+    for path, raw in device_sources:
         if not isinstance(raw, dict):
             issue(C.MALFORMED_OBSERVATION, path)
             raw = {}
@@ -139,7 +155,7 @@ def process_hierarchy(data: dict[str, Any], result: PerceptionV2, width: int, he
         vis = enum(raw.get("visibility"), ("visible", "partial", "uncertain"), "uncertain", path)
         boundary = enum(raw.get("boundary"), ("clear", "ambiguous", "uncertain"), "uncertain", path)
         dev = V2Device(
-            obs_id="TEMP", device_type=enum(raw.get("type"), ("terminal_block", "mcb", "fuse", "other", "unknown"),
+            obs_id="TEMP", device_type=enum(raw.get("type"), ("terminal_block", "mcb", "fuse", "vmr", "other", "unknown"),
                                             "unknown", path),
             registered_device_name=registered_device_name, visibility=DeviceVisibility(
                 estimated_fraction=fraction, status=vis), boundary=boundary, device=box(raw.get("box"), path),
@@ -161,7 +177,10 @@ def process_hierarchy(data: dict[str, Any], result: PerceptionV2, width: int, he
         devices.append(dev)
 
     global_obs = []
-    for i, raw in enumerate(budgeted(data.get("unassigned"), "unassigned")):
+    remaining_global = [(i, raw) for i, raw in enumerate(raw_unassigned)
+                        if not (isinstance(raw, dict) and raw.get("kind") == "device")]
+    limited_global = budgeted([raw for _, raw in remaining_global], "unassigned")
+    for (i, _), raw in zip(remaining_global, limited_global):
         path = f"unassigned[{i}]"
         if not isinstance(raw, dict):
             issue(C.MALFORMED_OBSERVATION, path)

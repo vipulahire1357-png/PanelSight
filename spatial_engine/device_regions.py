@@ -9,11 +9,12 @@ from .config import SpatialConfig
 from .geometry import DeviceFrame, r6
 from .schemas import BoundaryZone, DeviceFrameRecord, DeviceRegions, RegionBox
 
-SUPPORTED_TYPES = ("terminal_block", "mcb", "fuse")
+SUPPORTED_TYPES = ("terminal_block", "mcb", "fuse", "vmr")
 GROUPING_EVIDENCE = {
     "terminal_block": {"physical_structure", "separator_or_marker"},
     "mcb": {"physical_structure", "integrated_poles"},
     "fuse": {"physical_structure", "independent_holder"},
+    "vmr": {"physical_structure"},
 }
 
 

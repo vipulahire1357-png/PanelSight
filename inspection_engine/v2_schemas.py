@@ -13,7 +13,7 @@ from .schemas import (
 
 SCHEMA_VERSION_V2 = "panelsight.perception.v2"
 DeviceProfile = Literal["terminal_block", "mcb", "fuse", "auto"]
-DeviceType = Literal["terminal_block", "mcb", "fuse", "other", "unknown"]
+DeviceType = Literal["terminal_block", "mcb", "fuse", "vmr", "other", "unknown"]
 OCRStatus = Literal["ok", "unreadable", "ambiguous", "occluded", "unavailable"]
 LabelVisibility = Literal["present", "absent", "not_visible", "uncertain"]
 AreaVisibility = Literal["visible", "partial", "not_visible", "uncertain"]

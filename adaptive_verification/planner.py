@@ -5,7 +5,7 @@ import math
 from collections.abc import Mapping
 
 from inspection_engine.coordinates import iou
-from inspection_engine.issue_policy import redundant_ferrule_observations
+from inspection_engine.issue_policy import redundant_ferrule_observations, background_label_ids, physical_duplicates
 from inspection_engine.v2_schemas import IssueCode as C
 from spatial_engine.engine import coerce_perception, require_spatial_integrity, source_ref
 from spatial_engine.images import load_bound_image
@@ -67,7 +67,11 @@ def build_plan(perception, spatial, image, config: AdaptiveConfig | None = None,
     slots, ref_hash = _slots(s, reference_model, device_mapping, expected_reference, spatial_config)
     devices = {d.obs_id: d for d in [*p.devices, *p.partial_devices]}
     observations = {o.obs_id: o for o in p.observations()}
-    redundant = redundant_ferrule_observations(observations.values())
+    background = background_label_ids(p)
+    duplicates = physical_duplicates(o for o in observations.values() if o.obs_id not in background)
+    readable_duplicates = {kept for dropped, kept in duplicates.items()
+                           if observations[dropped].status == "ok" and observations[dropped].text}
+    redundant = set(redundant_ferrule_observations(observations.values())) | set(duplicates)
     frames = {f.device_obs_id: f for f in s.frames}
     associations = {a.obs_id: a for a in s.associations}
     required = dict(required_tasks or {})
@@ -139,7 +143,7 @@ def build_plan(perception, spatial, image, config: AdaptiveConfig | None = None,
             reasons.append("required_ocr_comparison")
         if reasons:
             reasons.extend(c.value for c in codes & LABEL_CODES)
-        if reasons:
+        if reasons and o.obs_id not in background and o.obs_id not in redundant:
             anchor = _box(o.box_px)
             add(o.obs_id, ["device_label"], reasons, 1000, anchor, anchor or body)
         if "device_structure" in required.get(d.obs_id, ()) and (
@@ -155,12 +159,12 @@ def build_plan(perception, spatial, image, config: AdaptiveConfig | None = None,
                 body, union(boxes) if boxes else None, neighbours)
 
     for o in observations.values():
-        if o.kind != "ferrule":
+        if o.kind != "ferrule" or o.obs_id in redundant:
             continue
         a = associations.get(o.obs_id)
         tasks, reasons = [], []
         codes = set(o.issues)
-        if (o.status != "ok" or not o.text) and o.obs_id not in redundant:
+        if (o.status != "ok" or not o.text) and o.obs_id not in readable_duplicates:
             tasks.append("ferrule_ocr")
             reasons.extend(c.value for c in codes & OCR_CODES)
             reasons.append("ferrule_text_uncertain")
@@ -172,7 +176,8 @@ def build_plan(perception, spatial, image, config: AdaptiveConfig | None = None,
             reasons.extend(c.value for c in codes & LOCATION_CODES)
             reasons.append("ferrule_geometry_uncertain")
         requested = required.get(o.obs_id, ())
-        if "association" in requested and a and a.status not in ACCEPTED_STATUSES and o.box_px:
+        if (("association" in requested or not o.parent_device_id or o.row == "unassigned") and a
+                and a.status != "provider_supported" and o.box_px and a.candidate_parent_device_ids):
             tasks.append("association")
             reasons.append("required_physical_association")
         if "localization" in requested and o.obs_id in slots and "localization" not in tasks:

@@ -11,6 +11,7 @@ GROUPING_EVIDENCE = {
     "terminal_block": {"physical_structure", "separator_or_marker"},
     "mcb": {"physical_structure", "integrated_poles"},
     "fuse": {"physical_structure", "independent_holder"},
+    "vmr": {"physical_structure"},
 }
 
 

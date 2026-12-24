@@ -9,7 +9,7 @@ from typing import Any
 
 PROMPT_VERSION = "extract.v3"
 VERIFY_PROMPT_VERSION = "verify.v1"
-HIERARCHICAL_PROMPT_VERSION = "hierarchical.v4"
+HIERARCHICAL_PROMPT_VERSION = "hierarchical.v5"
 
 SYSTEM_PROMPT = (
     "You extract visual observations from industrial electrical device images. "
@@ -114,8 +114,9 @@ Perform these stages in order within this one response. The profile is guidance 
 
 STAGE 1 — Individual device detection
 Scan the entire crop systematically from left to right and top to bottom. Complete the device
-inventory before reading labels or ferrules. Identify ALL physical terminal block groups, MCBs
-and fuse holders. Detect devices independently of label presence or readability. Return a separate
+inventory before reading labels or ferrules. Identify all physical terminal blocks, MCBs,
+fuse holders, VMRs and other visible electrical devices. The selected device name and profile
+never constrain the observed count or type. Detect devices independently of label presence or readability. Return a separate
 body box and device object for each logical device. Keep adjacent independent devices separate.
 Treat physically integrated MCB poles as one device and separately installed fuse holders as
 separate devices. Use physical separators, structure and identification markers to distinguish
@@ -123,13 +124,17 @@ terminal block groups. Retain devices meeting the supplied visibility threshold 
 are missing. Preserve uncertain or partially visible devices using the visibility and boundary
 fields. Estimate fraction only when supported; otherwise use null. Never stop at the first device.
 
-STAGE 2 — Yellow device label detection
-For EVERY device, locate its physical yellow identification label, return its box and associate it
-with the correct body. Distinguish device labels from yellow ferrule sleeves, rail strips,
-manufacturer branding, ratings and terminal numbers. Never substitute a neighboring label.
-Check both directions. Check each device for a label and each candidate yellow device label for
-its physical device. Re-examine the surrounding structure when a candidate has no device.
-Never create a device solely from a label. Preserve genuinely unassigned candidates.
+STAGE 2 — Device identification
+For each physical device, read its identification label only when visibly attached to its body
+or integral identification holder. Follow the physical attachment, including when a wall sticker
+overlaps the body in the image. Proximity, overlapping boxes and matching text do not establish
+attachment. Ignore panel-wall and backplate assembly markers, background text, warnings,
+manufacturer branding, ratings and terminal numbers. Never substitute a background sticker for
+a missing device label, even when its text is identical. Never create a device from a label.
+Set label_surface to device for visible attached labels, background for a visibly wall-mounted
+label, or uncertain when attachment cannot be established. Exclude background labels from
+unassigned; if one was included on a device, mark its surface background. Preserve genuinely
+electrical candidates whose association is uncertain.
 Use present for a visible physical label, absent only when the expected area is visible and
 absence is confirmed, not_visible when the area is outside the crop or occluded, and uncertain
 when evidence is insufficient. Set area and absence_evidence accordingly. Never discard a device
@@ -155,7 +160,8 @@ device has its own object, a label observation or explicit visibility status, an
 ferrule observations or accurate row visibility. Check that no physical ferrule is assigned to
 multiple devices. Verify boxes and associations. Return all detected devices, including unlabeled
 ones. Use the supplied ignore regions for unrelated labels only; preserve physically supported
-targets that overlap a region so they can be reviewed.
+targets that overlap a region only when physically supported. Keep different physical objects
+with identical text separate. Return each physical ferrule once.
 
 OUTPUT
 Return only valid hierarchical JSON using the existing field names and types. Boxes use
@@ -163,15 +169,17 @@ Return only valid hierarchical JSON using the existing field names and types. Bo
 Root: {"devices":[],"unassigned":[],"issues":[]}.
 Device: {"type":t,"box":b,"fraction":number|null,"visibility":v,"boundary":g,
 "boundary_evidence":e,"label":l,"upper":[],"lower":[],"unassigned":[],"rows":{"upper":r,"lower":r}}.
-Label: {"text":string|null,"box":b,"status":s,"candidates":[],"visibility":lv,
+Label: {"text":string|null,"box":b,"status":s,"candidates":[],"label_surface":surface,"visibility":lv,
 "area":a,"absence_evidence":boolean}.
 Ferrule: {"text":string|null,"box":b,"status":s,"candidates":[]}.
 Global unassigned: label fields plus "kind" (device_label|ferrule) and
 "row" (upper|lower|unassigned). For global ferrules use null visibility and area,
-and false absence_evidence.
-t=terminal_block|mcb|fuse|other|unknown; v=visible|partial|uncertain;
+and false absence_evidence. Put physical devices in devices. If a device is returned in
+unassigned, use the full device object with kind=device so it can be validated as a device.
+t=terminal_block|mcb|fuse|vmr|other|unknown; v=visible|partial|uncertain;
 g=clear|ambiguous|uncertain; e=physical_structure|separator_or_marker|integrated_poles|
 independent_holder|uncertain; s=ok|unreadable|ambiguous|occluded|unavailable;
+surface=device|background|uncertain|null (null for absent labels and ferrules);
 lv=present|absent|not_visible|uncertain; a=visible|partial|not_visible|uncertain;
 r=present|empty|not_visible|partial|uncertain. issues and candidates are string arrays."""
 
@@ -208,7 +216,7 @@ def hierarchical_prompt(
         f"{HIERARCHICAL_PROMPT}\n"
         f"Inspection profile: {profile}. "
         f"Device visibility threshold: {percent}%. "
-        f"Ignore regions (unrelated labels only, retain physically supported targets for review): {ignored}."
+        f"Ignore regions (unrelated labels only, retain physically supported electrical targets): {ignored}."
     )
 
 
@@ -238,6 +246,7 @@ def hierarchical_json_schema() -> dict[str, Any]:
     }
     label_fields = {
         **common,
+        "label_surface": {"type": ["string", "null"], "enum": ["device", "background", "uncertain", None]},
         "visibility": enum("present", "absent", "not_visible", "uncertain"),
         "area": enum("visible", "partial", "not_visible", "uncertain"),
         "absence_evidence": {"type": "boolean"},
@@ -246,7 +255,7 @@ def hierarchical_json_schema() -> dict[str, Any]:
     ferrule = obj(common)
     device = obj(
         {
-            "type": enum("terminal_block", "mcb", "fuse", "other", "unknown"),
+            "type": enum("terminal_block", "mcb", "fuse", "vmr", "other", "unknown"),
             "box": _BOX,
             "fraction": {"anyOf": [{"type": "number"}, {"type": "null"}]},
             "visibility": enum("visible", "partial", "uncertain"),
@@ -268,6 +277,7 @@ def hierarchical_json_schema() -> dict[str, Any]:
     unassigned = obj(
         {
             **common,
+            "label_surface": {"type": ["string", "null"], "enum": ["device", "background", "uncertain", None]},
             "visibility": {"anyOf": [label_fields["visibility"], {"type": "null"}]},
             "area": {"anyOf": [label_fields["area"], {"type": "null"}]},
             "absence_evidence": {"type": "boolean"},
@@ -275,7 +285,8 @@ def hierarchical_json_schema() -> dict[str, Any]:
             "row": enum("upper", "lower", "unassigned"),
         }
     )
-    return obj({"devices": array(device), "unassigned": array(unassigned), "issues": strings})
+    unassigned_device = obj({**device["properties"], "kind": enum("device")})
+    return obj({"devices": array(device), "unassigned": array({"anyOf": [unassigned, unassigned_device]}), "issues": strings})
 
 
 def summary_report_json_schema() -> dict[str, Any]:

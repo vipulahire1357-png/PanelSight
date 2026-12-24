@@ -6,8 +6,13 @@
     notice.textContent=message; notice.hidden=false; notice.classList.toggle('error',error);
     notice.scrollIntoView({block:'nearest'});
   };
-  const post=async (url,body=new FormData()) => {
-    const response=await fetch(url,{method:'POST',body,headers:{'X-CSRFToken':$('meta[name="csrf-token"]').content}});
+  const post=async (url,body=new FormData(),method='POST') => {
+    if (method==='GET') {
+      const target=new URL(url,location.href);
+      for (const [key,value] of body) target.searchParams.append(key,value);
+      url=target; body=undefined;
+    }
+    const response=await fetch(url,{method,body,headers:{'X-CSRFToken':$('meta[name="csrf-token"]').content}});
     let data;
     try { data=await response.json(); } catch { throw new Error('Request failed. Reload and try again.'); }
     if (!response.ok || !data.ok) throw new Error(data.error || 'Request failed.');
@@ -18,21 +23,29 @@
     for (const [k,v] of Object.entries(values)) { if (v) url.searchParams.set(k,v); else url.searchParams.delete(k); }
     location.assign(url);
   };
-  const submit=async (event,work) => {
-    event.preventDefault(); const form=event.currentTarget, button=form.querySelector('[type="submit"]');
-    if (button.disabled) return;
-    button.disabled=true;
-    try { await work(form); } catch (e) { window.panelNotice(e.message,true); }
-    finally { button.disabled=false; }
+  const submitting=new WeakSet();
+  const submit=async (event,work,form=event.currentTarget) => {
+    if (!(form instanceof HTMLFormElement)) return;
+    event.preventDefault();
+    if (submitting.has(form)) return;
+    const button=event.submitter || form.querySelector('[type="submit"]');
+    const body=event.submitter ? new FormData(form,event.submitter) : new FormData(form);
+    const action=event.submitter?.hasAttribute('formaction') ? event.submitter.formAction : form.action;
+    const method=(event.submitter?.hasAttribute('formmethod') ? event.submitter.formMethod : form.method || 'post').toUpperCase();
+    const wasDisabled=button?.disabled;
+    submitting.add(form); if (button) button.disabled=true;
+    try { await work(form,()=>post(action,body,method)); }
+    catch (e) { window.panelNotice(e.message,true); }
+    finally { submitting.delete(form); if (button) button.disabled=wasDisabled; }
   };
-  document.querySelectorAll('.reference-choice').forEach(f=>f.addEventListener('submit',e=>submit(e,async form=>{
-    await post(form.action,new FormData(form)); location.reload();
+  document.querySelectorAll('.reference-choice').forEach(f=>f.addEventListener('submit',e=>submit(e,async (form,send)=>{
+    await send(); location.reload();
   })));
-  $('#project-form')?.addEventListener('submit',e => submit(e,async f => {
-    const result=await post(f.action,new FormData(f)); navigate({vertical:'',filter:'',project:result.id});
+  $('#project-form')?.addEventListener('submit',e => submit(e,async (f,send) => {
+    const result=await send(); navigate({vertical:'',filter:'',project:result.id});
   }));
-  $('#vertical-form')?.addEventListener('submit',e => submit(e,async f => {
-    const result=await post(f.action,new FormData(f)); navigate({vertical:result.id,filter:f.elements.project.value});
+  $('#vertical-form')?.addEventListener('submit',e => submit(e,async (f,send) => {
+    const result=await send(); navigate({vertical:result.id,filter:f.elements.project.value});
   }));
   $('#archive')?.addEventListener('click',async e => {
     const id=$('#active-project').value;
@@ -45,9 +58,9 @@
   $('#vertical-select')?.addEventListener('change',e => navigate({vertical:e.target.value}));
   $('#active-project')?.addEventListener('change',e => { if (e.target.value) $('#vertical-form').elements.project.value=e.target.value; });
   const prep=$('#prepare-form');
-  prep?.addEventListener('submit',e => submit(e,async f => {
+  prep?.addEventListener('submit',e => submit(e,async (f,send) => {
     if (!f.elements.image.files.length || !f.elements.crop.value) throw new Error('Choose an image and select its crop.');
-    await post(f.action,new FormData(f)); location.reload();
+    await send(); location.reload();
   }));
   document.addEventListener('click',async e => {
     const replace=e.target.closest('[data-replace]'), remove=e.target.closest('[data-remove]');
@@ -79,11 +92,13 @@
     window.PanelSightCrop?.clear();
     $('#cancel-replace').hidden=true;
   });
-  $('#generate-form')?.addEventListener('submit',e => submit(e,async f => {
-    await post(f.action,new FormData(f)); location.reload();
+  $('#generate-form')?.addEventListener('submit',e => submit(e,async (f,send) => {
+    await send(); location.reload();
   }));
   document.addEventListener('submit',e => {
-    if (e.target.matches('.retry-form')) submit(e,async f => { await post(f.action,new FormData(f)); location.reload(); });
+    const form=e.target;
+    if (form instanceof HTMLFormElement && form.matches('.retry-form'))
+      submit(e,async (f,send) => { await send(); location.reload(); },form);
   });
   let polling=false;
   setInterval(async () => {

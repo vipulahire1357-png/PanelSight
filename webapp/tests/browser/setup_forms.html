@@ -1,0 +1,40 @@
+<!doctype html><meta charset="utf-8"><meta name="csrf-token" content="test-csrf">
+<div id="notice" hidden></div>
+<form id="project-form" action="/project" method="post"><input name="name" value="Line"><button type="submit" name="save" value="yes">Save</button></form>
+<pre id="result">Running</pre>
+<script>
+(async () => {
+  const assert=(v,m)=>{if(!v) throw Error(m)};
+  const tick=()=>new Promise(r=>setTimeout(r,0));
+  const requests=[]; let reloads=0, destination, release;
+  const fakeLocation={href:location.href,reload:()=>reloads++,assign:u=>destination=String(u)};
+  const fakeFetch=async (url,opts)=>{
+    requests.push({url:String(url),...opts});
+    if (String(url).includes('/retry') && requests.filter(r=>r.url.includes('/retry')).length===1)
+      return {ok:false,json:async()=>({ok:false,error:'Temporary failure'})};
+    if (String(url).includes('/retry')) await new Promise(r=>release=r);
+    return {ok:true,json:async()=>({ok:true,id:'project-id'})};
+  };
+  const source=await (await fetch('/setup.js')).text();
+  new Function('document','window','location','fetch','setInterval',source)(document,window,fakeLocation,fakeFetch,()=>{});
+  const direct=document.querySelector('#project-form');
+  direct.requestSubmit(direct.querySelector('button')); await tick();
+  assert(requests[0].body.get('save')==='yes','direct submitter missing');
+  assert(requests[0].headers['X-CSRFToken']==='test-csrf' && requests[0].method==='POST','CSRF or method');
+  assert(destination.includes('project=project-id'),'direct success navigation');
+  const form=document.createElement('form');
+  form.className='retry-form'; form.action='/retry'; form.method='post';
+  form.innerHTML='<input name="csrfmiddlewaretoken" value="token"><button type="submit" name="retry" value="1">Retry</button>';
+  document.body.append(form); const button=form.querySelector('button');
+  form.requestSubmit(button); await tick();
+  assert(!button.disabled && document.querySelector('#notice').textContent==='Temporary failure','failure state');
+  form.requestSubmit(button); await tick();
+  assert(button.disabled && release,'loading state');
+  form.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true,submitter:button}));
+  assert(requests.filter(r=>r.url.includes('/retry')).length===2,'duplicate request');
+  assert(requests[2].body.get('retry')==='1' && requests[2].body.get('csrfmiddlewaretoken')==='token','retry fields');
+  release(); await tick();
+  assert(reloads===1 && !button.disabled,'retry completion');
+  document.querySelector('#result').textContent='PASS';
+})().catch(e=>document.querySelector('#result').textContent='FAIL '+e.message);
+</script>

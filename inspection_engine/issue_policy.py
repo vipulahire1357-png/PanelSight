@@ -122,3 +122,38 @@ def perception_attention(perception: dict) -> tuple[int, int]:
         o.get("status") == "ok" and not o.get("box_valid"))}
     warnings.update(d.get("obs_id") for d in devices if d.get("device") and not d["device"].get("box_valid"))
     return len(ocr - {None}), len((warnings | ocr) - {None})
+
+def background_label_ids(perception) -> set[str]:
+    """Only an explicit provider assessment of a background surface excludes a label."""
+    def value(obj, key):
+        return obj.get(key) if isinstance(obj, dict) else getattr(obj, key, None)
+    issues = value(perception, "issues") or []
+    return {value(i, "obs_id") for i in issues
+            if value(i, "obs_id") and value(i, "message") == "label_surface:background"
+            and value(i, "code") in ("PROVIDER_ISSUE",)}
+
+
+def physical_duplicates(observations) -> dict[str, str]:
+    """Collapse coincident, compatible detections; text alone never establishes identity."""
+    def value(o, key):
+        return o.get(key) if isinstance(o, dict) else getattr(o, key, None)
+    groups = {}
+    for o in observations:
+        if value(o, "box_valid") and value(o, "box_px"):
+            groups.setdefault((value(o, "kind"), tuple(value(o, "box_px"))), []).append(o)
+    result = {}
+    for group in groups.values():
+        if len(group) < 2:
+            continue
+        owners = {(value(o, "parent_device_id"), value(o, "row")) for o in group
+                  if value(o, "parent_device_id")}
+        texts = {" ".join(value(o, "text").casefold().split()) for o in group
+                 if value(o, "status") == "ok" and value(o, "text")}
+        if len(owners) > 1 or len(texts) > 1:
+            continue
+        keep = min(group, key=lambda o: (not bool(value(o, "parent_device_id")),
+                                         value(o, "status") != "ok", value(o, "obs_id")))
+        for o in group:
+            if value(o, "obs_id") != value(keep, "obs_id"):
+                result[value(o, "obs_id")] = value(keep, "obs_id")
+    return result

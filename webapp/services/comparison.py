@@ -55,6 +55,35 @@ class Registry:
             entry["support"].append(dict(image_id=image_id,box=observed_box))
         return entry
 
+def supported_ferrule(obs,device,side,spatial,adaptive):
+    if not obs.box_valid: return False
+    for decision in (adaptive or {}).get("decisions",[]):
+        f=decision.get("finding") or {}
+        if (decision["obs_id"]==obs.obs_id and f.get("connection_visible") and
+            f.get("parent_device_obs_id")==device and f.get("row")==side and
+            any(t["task"]=="association" and t["outcome"] in ("resolved","confirmed")
+                and not t["review_required"] for t in decision.get("tasks",[]))):
+            return True
+    if obs.association!="provider_observed" or obs.parent_device_id!=device or obs.row!=side: return False
+    if spatial is None: return True
+    a=next((a for a in spatial.get("associations",[]) if a["obs_id"]==obs.obs_id),None)
+    if not a: return False
+    if a["status"] in ("provider_supported","geometry_supported"):
+        return a["selected_parent_device_id"]==device and a["selected_row"]==side
+    # A provider association can stand when geometry has insufficient evidence,
+    # provided it has a gate-passing candidate and no competing candidate.
+    if a["status"] in ("insufficient_evidence","unassigned"):
+        passed=sorted((c for c in a.get("candidates",[]) if c.get("passed_gates")),key=lambda c:c["cost"])
+        reasons=set(a.get("reasons",[]))
+        allowed={"AMBIGUOUS_DEVICE_BOUNDARY","OVERLAPPING_DEVICE_REGIONS"}
+        if not any(i.value=="DUPLICATE_DETECTION" for i in obs.issues):
+            allowed.add("PHASE1_DUPLICATE_DETECTION")
+        if reasons-allowed or not passed: return False
+        best=passed[0]
+        separated=len(passed)==1 or passed[1]["cost"]-best["cost"]>=.3
+        return separated and best["device_obs_id"]==device and best["row"]==side
+    return False
+
 def compare_image(reference, observed, ref_id, image_id, verification=None, reference_spatial=None, observed_spatial=None, reference_verification=None):
     r=PerceptionV2.model_validate(reference); o=PerceptionV2.model_validate(observed)
     rd=[d for d in r.devices if d.device.box_valid]; od=[d for d in o.devices if d.device.box_valid]
@@ -89,37 +118,19 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
     def finding(code,key,device,expected,actual,eb,ob,label,anchor=None):
         reg.add(code,key,CODES[code],expected,actual,ref_id,image_id,device,label,eb,ob,anchor)
     def absence(kind,key,device,expected,eb,projected,label):
+        # An unassociated electrical observation may occupy this region.
+        # Resolve it before asking for absence evidence.
+        relevant = "ferrule" if kind=="ferrule_position" else "device_label" if kind=="device_label" else None
+        unresolved = [*o.unassigned, *(v for d in o.devices for v in d.unassigned)]
+        if relevant and any(v.kind==relevant and (not v.box_px or overlap(v.box_px,projected)>0)
+                            for v in unresolved):
+            gaps.append("Additional coverage or verification is required.")
+            return
         if inside(projected,w,h):
             pending.append(dict(kind=kind,key=key,device=device,expected=expected,expected_box=eb,
                                 region=projected,label=label))
         else:
             gaps.append("Additional coverage or verification is required.")
-    def supported(obs,device,side,spatial,adaptive):
-        if not obs.box_valid: return False
-        for decision in (adaptive or {}).get("decisions",[]):
-            f=decision.get("finding") or {}
-            if (decision["obs_id"]==obs.obs_id and f.get("connection_visible") and
-                f.get("parent_device_obs_id")==device and f.get("row")==side and
-                any(t["task"]=="association" and t["outcome"] in ("resolved","confirmed")
-                    and not t["review_required"] for t in decision.get("tasks",[]))):
-                return True
-        if obs.association!="provider_observed" or obs.parent_device_id!=device or obs.row!=side: return False
-        if spatial is None: return True
-        a=next((a for a in spatial.get("associations",[]) if a["obs_id"]==obs.obs_id),None)
-        if not a: return False
-        if a["status"] in ("provider_supported","geometry_supported"):
-            return a["selected_parent_device_id"]==device and a["selected_row"]==side
-        # A provider association can stand when geometry has insufficient evidence,
-        # provided it has a gate-passing candidate and no competing candidate.
-        if a["status"] in ("insufficient_evidence","unassigned"):
-            passed=sorted((c for c in a.get("candidates",[]) if c.get("passed_gates")),key=lambda c:c["cost"])
-            reasons=set(a.get("reasons",[]))
-            allowed={"AMBIGUOUS_DEVICE_BOUNDARY","OVERLAPPING_DEVICE_REGIONS"}
-            if reasons-allowed or not passed: return False
-            best=passed[0]
-            separated=len(passed)==1 or passed[1]["cost"]-best["cost"]>=.3
-            return separated and best["device_obs_id"]==device and best["row"]==side
-        return False
     # Establish terminal slots before comparing text, including across device sides.
     slots={}
     unmatched_observed_blocker=bool(o.unassigned or any(d.unassigned for d in od))
@@ -127,8 +138,8 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
         if d.obs_id not in pairs: continue
         x=byid[pairs[d.obs_id]]
         for side in ("upper","lower"):
-            er=[v for v in getattr(d,side) if supported(v,d.obs_id,side,reference_spatial,reference_verification)]
-            ob=[v for v in getattr(x,side) if supported(v,x.obs_id,side,observed_spatial,verification)]
+            er=[v for v in getattr(d,side) if supported_ferrule(v,d.obs_id,side,reference_spatial,reference_verification)]
+            ob=[v for v in getattr(x,side) if supported_ferrule(v,x.obs_id,side,observed_spatial,verification)]
             if len(ob)!=len(getattr(x,side)): unmatched_observed_blocker=True
             if len(er)!=len(getattr(d,side)) or len(ob)!=len(getattr(x,side)):
                 gaps.append("Ferrule association is incomplete.")
@@ -283,7 +294,7 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                 if observed_state=="empty" and not getattr(x,side):
                     row(d.obs_id,side.title()+" terminals","Empty","Empty","Match")
                 elif observed_state=="present" and getattr(x,side) and all(
-                        supported(v,x.obs_id,side,observed_spatial,verification) for v in getattr(x,side)):
+                        supported_ferrule(v,x.obs_id,side,observed_spatial,verification) for v in getattr(x,side)):
                     row(d.obs_id,side.title()+" terminals","Empty","Extra","Extra Ferrule",code="EXTRA_FERRULE")
                 else:
                     row(d.obs_id,side.title()+" terminals","Empty",None,"Incomplete")
