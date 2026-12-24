@@ -28,7 +28,7 @@ def assess_device(device: V2Device, issue) -> None:
         issue(C.UNCERTAIN_VISIBILITY, path)
     if device.visibility.status == "visible" and fraction is not None and fraction < 1:
         issue(C.UNCERTAIN_VISIBILITY, path, "Visibility status conflicts with the estimated fraction")
-        device.visibility.status = "uncertain"
+        # The fraction describes the body, while labels and terminals have their own evidence.
     if fraction is None:
         device.visibility.status = "uncertain"
     if device.visibility.status == "partial" or (fraction is not None and fraction < 1):

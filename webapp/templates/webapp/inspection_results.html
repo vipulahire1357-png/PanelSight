@@ -17,9 +17,9 @@
 {% for group in groups %}
 <details class="reference-detail"><summary class="{{ group.quality }}">{{ group.project.name }} · {{ group.verdict|default:"Incomplete" }}</summary>
 <p class="muted">Current submitted inspections across the project. Uninspected panels are outside this status.</p>
-{% if group.verdict == "MATCH" %}<p>No defects detected.</p>{% elif group.verdict == "DEFECT" %}<p class="defect">{{ group.summary }}</p>{% else %}<p>Additional inspection coverage is required.</p>{% endif %}
+{% if group.verdict == "MATCH" %}<p>No defects detected.</p>{% elif group.verdict == "DEFECT" %}<p class="defect">{{ group.summary }}</p>{% else %}<p>Electrical observations remain unevaluated.</p>{% endif %}
 {% for row in group.rows %}
-<details class="reference-detail"><summary class="{{ row.quality }}">{{ row.batch.session.panel_id }} / {{ row.batch.reference_vertical.vertical_id }} · {{ row.batch.verdict|default:"Quality pending" }}</summary>
+<details class="reference-detail"><summary class="{{ row.quality }}">{{ row.batch.session.panel_id }} / {{ row.batch.reference_vertical.vertical_id }} · {% if row.batch.verdict %}{{ row.batch.verdict }}{% elif row.batch.state == "queued" or row.batch.state == "processing" %}Processing{% elif row.batch.state == "failed" %}Processing failed{% else %}Not evaluated{% endif %}</summary>
 <small {% if row.batch.state == "queued" or row.batch.state == "processing" %}data-inspection-status="{% url 'inspection-status' row.batch.id %}"{% endif %}>{{ row.batch.session.inspector_name }} · {{ row.batch.submitted_at|date:"Y-m-d H:i" }} UTC · {{ row.state }} · {% if row.current %}Current attempt{% else %}Previous attempt{% endif %}</small>
 <small>Current panel quality · {{ row.panel_verdict|default:"Incomplete" }}</small>
 <p class="{{ row.quality }}">{{ row.summary }}</p>
@@ -33,9 +33,7 @@
 <div class="comparison-table"><table><thead><tr><th>Device / Observation</th><th>Expected ID</th><th>Observed ID</th><th>Result</th></tr></thead>
 <tbody>{% for obs in device.rows %}<tr class="{% if obs.code %}defect{% elif obs.result == 'Match' %}match{% endif %}">
 <td><button type="button" class="observation">{{ obs.observation }}</button>{{ obs|json_script }}</td>
-<td>{{ obs.expected|default:"—" }}</td><td>{{ obs.observed|default:"—" }}</td><td>{{ obs.result }}</td></tr>{% endfor %}</tbody></table></div>
+<td>{{ obs.expected|default:"—" }}</td><td>{{ obs.observed|default:"—" }}</td><td>{% if obs.reason %}Not evaluated · {{ obs.reason }}{% else %}{{ obs.result }}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
 </div></details>{% endfor %}{% endfor %}</details>{% endfor %}
 </details>{% endfor %}</details>{% empty %}<p class="muted">No submitted inspections match these filters.</p>{% endfor %}
 </section>{% endblock %}
-
-

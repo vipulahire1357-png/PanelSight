@@ -19,10 +19,33 @@ from .storage import read_evidence
 from .inspection import hash_json
 from .comparison import verify_absences, apply_absences
 from .coverage import aggregate_evidence
-from .evidence_comparison import compare_evidence
+from .evidence_comparison import compare_evidence, checked_optional, safe_optional, checked_reference
 
 log = logging.getLogger(__name__)
 LEASE = timedelta(minutes=2)
+
+def verification_targets(report, primary, spatial=None):
+    """Select only unresolved observations in the compared electrical scope."""
+    unresolved={r["device"] for r in report["rows"] if r["result"]=="Incomplete"}
+    mapped={v for k,v in report["correspondence"].items() if k in unresolved}
+    targets=set(); tasks={}
+    associations={a["obs_id"]:a for a in (spatial or {}).get("associations",[])}
+    for d in [*primary.devices,*primary.partial_devices]:
+        if d.obs_id not in mapped:
+            continue
+        for o in d.observations():
+            association=associations.get(o.obs_id,{})
+            if o.kind=="ferrule" and association.get("status") in ("conflicting","ambiguous"):
+                targets.add(o.obs_id)
+                tasks[o.obs_id]=("association",)
+            if (o.status!="ok" or not o.text or not o.box_valid or
+                o.association!="provider_observed" or (o.kind=="device_label" and o.label_visibility!="present")):
+                targets.add(o.obs_id)
+    for o in primary.unassigned:
+        if o.candidate_parent_device_id in mapped or (not o.candidate_parent_device_id and unresolved):
+            targets.add(o.obs_id)
+    return targets,tasks
+
 
 def claim(batch_id, token):
     return InspectionBatch.objects.filter(pk=batch_id).filter(
@@ -78,31 +101,50 @@ async def run_async(batch_id, token):
                 return
             async with sem:
                 try:
-                    ref=snapshots[str(image.reference_id)]
+                    ref=checked_reference(snapshots[str(image.reference_id)])
                     await asyncio.to_thread(read_evidence, ref["crop_path"], ref["crop_sha256"])
                     await asyncio.to_thread(read_evidence,image.original_path,image.original_sha256)
                     data=await asyncio.to_thread(read_evidence,image.crop_path,image.crop_sha256)
                     internal=cfg.model_copy(update={"max_file_mb":max(cfg.max_file_mb,(len(data)+1024)/1024**2)})
                     engine=AdvancedInspectionEngine(internal,client=client)
                     deadline=time.monotonic()+cfg.total_deadline_s
-                    result=await engine.inspect(data,AdvancedInspectionOptions(name="crop.png",annotate=False))
+                    result=await engine.inspect(data,AdvancedInspectionOptions(name="crop.png",annotate=False,allow_quality_warnings=True))
                     p=PerceptionV2.model_validate(result.perception.model_dump(mode="json"))
-                    if p.status==ProcessingStatus.ERROR or not p.image or p.raw_provider_evidence.truncated:
-                        raise ValueError("Invalid or incomplete provider response.")
-                    spatial=await asyncio.to_thread(analyze_spatial,p,image=data)
-                    adaptive=await verify_existing(p,spatial,data,AdaptiveConfig(enabled=True),client=client,
-                        deadline=deadline,secrets=cfg.secrets())
-                    adaptive.require_integrity()
-                    evidence=adaptive.model_dump(mode="json")
-                    report,observed=compare_evidence(ref,p,evidence,spatial.model_dump(mode="json"),str(image.id))
-                    absence=None
+                    if (p.status==ProcessingStatus.ERROR or not p.image or p.image.sha256 != image.crop_sha256 or
+                        not p.raw_provider_evidence.parsed or p.raw_provider_evidence.truncated or
+                        any(i.code.value in {"RESPONSE_TRUNCATED","LIMIT_EXCEEDED"} for i in p.issues)):
+                        raise ValueError("Invalid primary evidence.")
+                    spatial=None; evidence={}; absence=None
+                    # Compare primary observations first. Supporting work is limited to unresolved scope.
+                    report,observed=compare_evidence(ref,p,evidence,spatial,str(image.id))
+                    if report["pending"] or report["gaps"] or report["unmatched_observed_blocker"]:
+                        try:
+                            candidate=await asyncio.to_thread(analyze_spatial,p,image=data)
+                            spatial,_=checked_optional(p,candidate.model_dump(mode="json"))
+                        except Exception as exc:
+                            log.warning("Optional spatial analysis failed (%s)",type(exc).__name__)
+                        targets,tasks=verification_targets(report,p,spatial)
+                        if spatial and targets:
+                            try:
+                                adaptive=await verify_existing(p,spatial,data,AdaptiveConfig(enabled=True),client=client,
+                                    deadline=deadline,secrets=cfg.secrets(),target_obs_ids=targets,required_tasks=tasks)
+                                adaptive.require_integrity()
+                                spatial,evidence=checked_optional(p,spatial,adaptive.model_dump(mode="json"))
+                            except Exception as exc:
+                                log.warning("Optional adaptive verification failed (%s)",type(exc).__name__)
+                        report,observed=compare_evidence(ref,p,evidence,spatial,str(image.id))
                     if report["pending"]:
-                        absence=await verify_absences(report,data,observed.model_dump(mode="json"),
-                            ref["id"],ref["crop_sha256"],client,deadline)
-                        apply_absences(report,absence,ref["id"],str(image.id))
+                        try:
+                            candidate=await verify_absences(report,data,observed.model_dump(mode="json"),
+                                ref["id"],ref["crop_sha256"],client,deadline)
+                            candidate.require_integrity()
+                            apply_absences(report,candidate,ref["id"],str(image.id))
+                            absence=candidate
+                        except Exception as exc:
+                            log.warning("Optional absence verification failed (%s)",type(exc).__name__)
                     report["diagnostics"]["targeted_verification"]=[
                         {"kind":d.kind,"outcome":d.outcome} for d in absence.decisions] if absence else []
-                    ev=dict(primary=p.model_dump(mode="json"),spatial=spatial.model_dump(mode="json"),
+                    ev=dict(primary=p.model_dump(mode="json"),spatial=spatial,
                             adaptive=evidence,absence=absence.model_dump(mode="json") if absence else None,
                             comparison=report)
                     await db(save_image,batch_id,token,image.id,"completed",ev)

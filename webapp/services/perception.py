@@ -84,7 +84,7 @@ def display_perception(primary, adaptive, spatial=None):
             obs.update(label_visibility="present", absence_evidence=False)
     # Project accepted structure/association checks into this derived view only.
     # The original extraction remains unchanged in storage.
-    devices={d["obs_id"]:d for d in data["devices"]}
+    devices={d["obs_id"]:d for d in [*data["devices"],*data["partial_devices"]]}
     for decision in adaptive.get("decisions",[]):
         if decision["obs_id"] in excluded: continue
         finding=decision.get("finding") or {}
@@ -109,21 +109,21 @@ def display_perception(primary, adaptive, spatial=None):
     # Provider-supported associations can resolve an initially unassigned row.
     # Geometry alone cannot establish a physical wire connection.
     spatial_data = spatial.model_dump(mode="json") if hasattr(spatial, "model_dump") else spatial or {}
-    devices = {d["obs_id"]: d for d in data["devices"]}
+    devices = {d["obs_id"]: d for d in [*data["devices"],*data["partial_devices"]]}
     for association in spatial_data.get("associations", []):
         if association["status"] != "provider_supported":
             continue
         parent, side = association.get("selected_parent_device_id"), association.get("selected_row")
         obs = next((o for o in data["unassigned"] if o["obs_id"] == association["obs_id"]), None)
         if not obs:
-            obs = next((o for d in data["devices"] for o in d["unassigned"]
+            obs = next((o for d in [*data["devices"],*data["partial_devices"]] for o in d["unassigned"]
                         if o["obs_id"] == association["obs_id"]), None)
         if not (obs and obs["kind"] == "ferrule" and parent in devices and side in ("upper", "lower")):
             continue
         if obs.get("parent_device_id") not in (None, parent):
             continue
         data["unassigned"] = [o for o in data["unassigned"] if o["obs_id"] != obs["obs_id"]]
-        for device in data["devices"]:
+        for device in [*data["devices"],*data["partial_devices"]]:
             device["unassigned"] = [o for o in device["unassigned"] if o["obs_id"] != obs["obs_id"]]
         obs.update(parent_device_id=parent, candidate_parent_device_id=None, row=side, association="provider_observed")
         devices[parent][side].append(obs)

@@ -1,5 +1,8 @@
 """Explicit offline re-comparison of one immutable inspection batch."""
 from types import SimpleNamespace
+import logging
+
+log=logging.getLogger(__name__)
 from django.db import transaction
 from django.utils import timezone
 from inspection_engine import PerceptionV2, ProcessingStatus
@@ -10,21 +13,19 @@ from adaptive_verification.absence import AbsenceVerificationEvidence
 from ..inspection_models import InspectionBatch, InspectionComparison
 from .inspection import hash_json
 from .storage import read_evidence
-from .evidence_comparison import compare_evidence
+from .evidence_comparison import compare_evidence, safe_optional, checked_reference
 from .comparison import apply_absences
 from .coverage import aggregate_evidence
 
-VERSION="local-correspondence-v2"
+VERSION="primary-electrical-v3"
 
-def validate_perception(primary, spatial, adaptive):
+def validate_perception(primary, spatial=None, adaptive=None):
     p=PerceptionV2.model_validate(primary)
-    if p.status==ProcessingStatus.ERROR or not p.image or p.raw_provider_evidence.truncated:
+    if (p.status==ProcessingStatus.ERROR or not p.image or not p.raw_provider_evidence.parsed or
+        p.raw_provider_evidence.truncated or
+        any(i.code.value in {"RESPONSE_TRUNCATED","LIMIT_EXCEEDED"} for i in p.issues)):
         raise ValueError("Invalid stored perception.")
-    s=load_spatial_evidence(spatial)
-    if s.source!=source_ref(p): raise ValueError("Spatial source mismatch.")
-    a=VerificationEvidence.model_validate(adaptive)
-    a.require_integrity()
-    validate_plan_source(a.plan,p,s)
+    s,a=safe_optional(p,spatial,adaptive)
     return p,s,a
 
 def recompute(batch_id, apply=False):
@@ -44,15 +45,8 @@ def recompute(batch_id, apply=False):
             p=PerceptionV2.model_validate(ref["metadata"])
             from .perception import reference_complete
             if not reference_complete(p): raise ValueError("Invalid stored reference.")
-            optional=ref["verification"]
-            if optional.get("spatial"):
-                spatial=load_spatial_evidence(optional["spatial"])
-                if spatial.source!=source_ref(p): raise ValueError("Reference spatial source mismatch.")
-                if optional.get("adaptive"):
-                    adaptive=VerificationEvidence.model_validate(optional["adaptive"])
-                    adaptive.require_integrity()
-                    validate_plan_source(adaptive.plan,p,spatial)
             if p.image.sha256!=ref["crop_sha256"]: raise ValueError("Reference image identity mismatch.")
+        refs={rid:checked_reference(ref) for rid,ref in refs.items()}
         reports=[]
         for image in batch.images.order_by("created_at","id"):
             rid=str(image.reference_id)
@@ -62,29 +56,31 @@ def recompute(batch_id, apply=False):
             report={}
             if image.state=="completed":
                 e=image.evidence
-                p,s,a=validate_perception(e["primary"],e["spatial"],e["adaptive"])
+                p,s,a=validate_perception(e["primary"],e.get("spatial"),e.get("adaptive"))
                 if p.image.sha256!=image.crop_sha256: raise ValueError("Inspection image identity mismatch.")
-                report,observed=compare_evidence(refs[rid],p,a.model_dump(mode="json"),s.model_dump(mode="json"),str(image.id))
-                if report["pending"]:
-                    decisions=[]
-                    if e.get("absence"):
+                report,observed=compare_evidence(refs[rid],p,a,s,str(image.id))
+                if report["pending"] and e.get("absence"):
+                    try:
                         absence=AbsenceVerificationEvidence.model_validate(e["absence"])
                         absence.require_integrity()
                         plan=absence.plan
-                        if (plan.inspection_image_sha256!=image.crop_sha256 or plan.reference_id!=rid or
-                            plan.reference_version!=refs[rid]["crop_sha256"] or
+                        if (plan.inspection_id!=p.inspection_id or plan.inspection_image_sha256!=image.crop_sha256 or
+                            plan.reference_id!=rid or plan.reference_version!=refs[rid]["crop_sha256"] or
+                            plan.signature_sha256!=hash_json([rid,refs[rid]["crop_sha256"]]) or
                             plan.inspection_perception_sha256!=hash_json(observed.model_dump(mode="json"))):
                             raise ValueError("Absence evidence binding mismatch.")
                         targets={t.target_id:t for t in plan.targets}
+                        decisions=[]
                         for i,pending in enumerate(report["pending"]):
                             target=next((t for t in targets.values() if t.kind==pending["kind"] and
                                 t.finding_id==hash_json(pending["key"]) and list(t.region_px)==pending["region"]),None)
                             if target:
                                 d=next((d for d in absence.decisions if d.target_id==target.target_id),None)
                                 if d: decisions.append(SimpleNamespace(target_id=str(i),outcome=d.outcome))
-                    # Only previously sealed, exactly bound decisions are reused.
-                    apply_absences(report,SimpleNamespace(require_integrity=lambda:None,decisions=decisions),rid,str(image.id))
-                    report["diagnostics"]["targeted_verification"]=[dict(outcome=d.outcome) for d in decisions]
+                        apply_absences(report,SimpleNamespace(require_integrity=lambda:None,decisions=decisions),rid,str(image.id))
+                        report["diagnostics"]["targeted_verification"]=[dict(outcome=d.outcome) for d in decisions]
+                    except (ValueError,TypeError,KeyError) as exc:
+                        log.warning("Stored absence evidence rejected (%s)",type(exc).__name__)
             reports.append(dict(image_id=str(image.id),reference_id=rid,state=image.state,comparison=report))
         result=aggregate_evidence(reports,batch.reference_snapshot)
         result["reference_snapshot_sha256"]=snapshot_hash

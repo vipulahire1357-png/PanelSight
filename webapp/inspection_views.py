@@ -176,9 +176,12 @@ def details(b):
         for d in devices.values():
             label=next((r["expected"] for r in d["rows"] if r["observation"]=="Device Label" and r["expected"]),None)
             if label: d["name"]=label
-            d["quality"]="defect" if d["bad"] else "match" if all(r["result"]=="Match" for r in d["rows"]) else "unknown"
+            combined=report.get("coverage",{}).get(ref_id,{}).get("devices",{}).get(
+                next((r["device"] for r in d["rows"]),""))
+            d["quality"]="defect" if d["bad"] else combined or (
+                "match" if all(r["result"]=="Match" for r in d["rows"]) else "unknown")
             d["summary"]=", ".join(sorted({r["result"] for r in d["rows"] if r.get("code")})) if d["bad"] else (
-                "No defects detected." if d["quality"]=="match" else "Additional evidence required.")
+                "No defects detected." if d["quality"]=="match" else "Electrical observations remain unevaluated.")
         g["images"].append(dict(id=image_id,devices=list(devices.values()),
             reference_url=reverse("inspection-reference-file",args=[b.id,ref_id]),
             image_url=reverse("inspection-image-file",args=[image_id])))

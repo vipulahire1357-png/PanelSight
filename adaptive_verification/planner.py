@@ -50,7 +50,8 @@ def _slots(spatial, model, mapping, expected, spatial_config):
 def build_plan(perception, spatial, image, config: AdaptiveConfig | None = None, *,
                orientations: Mapping[str, float] | None = None, reference_model=None,
                device_mapping=None, expected_reference=None, spatial_config=None,
-               required_tasks: Mapping[str, tuple[str, ...]] | None = None) -> Plan:
+               required_tasks: Mapping[str, tuple[str, ...]] | None = None,
+               target_obs_ids: set[str] | None = None) -> Plan:
     """Plan OCR automatically and additional tasks explicitly needed by a comparison.
 
     A caller may request a task for a required observation after checking that
@@ -79,6 +80,8 @@ def build_plan(perception, spatial, image, config: AdaptiveConfig | None = None,
     if any(k not in (observations.keys() | devices.keys()) or not isinstance(v, (tuple, list, set, frozenset))
            or not v or not set(v) <= allowed for k, v in required.items()):
         raise ValueError("Required tasks must name known observations and supported tasks")
+    if target_obs_ids is not None and not set(target_obs_ids) <= (observations.keys() | devices.keys()):
+        raise ValueError("Verification targets must name known observations")
     hints = dict(orientations or {})
     if any(k not in observations or isinstance(v, bool) or not isinstance(v, (float, int))
            or not math.isfinite(v) or abs(v) > 180 for k, v in hints.items()):
@@ -87,7 +90,7 @@ def build_plan(perception, spatial, image, config: AdaptiveConfig | None = None,
 
     def add(obs_id, tasks, reasons, priority, anchor, region, candidates=(), angle=0, reference_slots=(),
             related=(), force_skip=None):
-        if not tasks:
+        if not tasks or (target_obs_ids is not None and obs_id not in target_obs_ids):
             return
         if obs_id in hints:
             angle = float(hints[obs_id])

@@ -46,7 +46,7 @@
 <button class="secondary" type="submit">Filter</button></form>
 {% for row in rows %}<article class="vertical-row"><div><b>{{ row.batch.session.project.name }} / {{ row.batch.session.panel_id }} / {{ row.batch.reference_vertical.vertical_id }}</b>
 <small>Inspector · {{ row.batch.session.inspector_name }} · {{ row.count }} images · {{ row.batch.submitted_at|date:"Y-m-d H:i" }} UTC</small>
-<small {% if row.batch.state == "queued" or row.batch.state == "processing" %}data-inspection-status="{% url 'inspection-status' row.batch.id %}"{% endif %}>{{ row.state }} · {{ row.batch.verdict|default:"Quality pending" }} · {{ row.summary }}</small></div>
+<small {% if row.batch.state == "queued" or row.batch.state == "processing" %}data-inspection-status="{% url 'inspection-status' row.batch.id %}"{% endif %}>{{ row.state }} · {% if row.batch.verdict %}{{ row.batch.verdict }}{% elif row.batch.state == "queued" or row.batch.state == "processing" %}Processing{% elif row.batch.state == "failed" %}Processing failed{% else %}Not evaluated{% endif %} · {{ row.summary }}</small></div>
 <a class="button secondary" href="{{ row.url }}">Open</a></article>
 {% empty %}<p class="muted">No submitted inspections.</p>{% endfor %}</section>
 {% if selected %}<dialog id="camera-dialog"><div class="camera-head"><h2>Take Photo</h2><button class="secondary" type="button" id="close-camera">Cancel</button></div>
@@ -56,6 +56,3 @@
 <button type="button" class="secondary" id="retake-photo" hidden>Retake</button><button type="button" id="use-photo" hidden>Use Photo</button></div></dialog>
 {% endif %}
 {% endblock %}
-
-
-

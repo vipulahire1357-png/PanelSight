@@ -87,7 +87,7 @@ class CorrespondenceTests(SimpleTestCase):
         self.assertEqual(sum("Ferrule" in r["observation"] and r["result"]=="Match" for r in result["rows"]),20)
 
     def test_one_ambiguous_does_not_remove_other_devices(self):
-        o=copy.deepcopy(self.ref); o["devices"][1]["boundary"]="ambiguous"
+        o=copy.deepcopy(self.ref); o["devices"][1].update(boundary="ambiguous",boundary_evidence="uncertain")
         result=compare_image(self.ref,o,"ref","im")
         self.assertEqual(len(result["correspondence"]),2)
         self.assertEqual(sum(r["result"]=="Match" for r in result["rows"]),20)
@@ -122,7 +122,7 @@ class CorrespondenceTests(SimpleTestCase):
 
     def test_failed_alignment_preserves_independent_devices(self):
         from types import SimpleNamespace
-        o=copy.deepcopy(self.ref); o["devices"][1]["boundary"]="ambiguous"
+        o=copy.deepcopy(self.ref); o["devices"][1].update(boundary="ambiguous",boundary_evidence="uncertain")
         failed=SimpleNamespace(reliable=False,method="none",reasons=["no_consistent_device_hypothesis"])
         with patch("webapp.services.correspondence.estimate_alignment",return_value=(None,failed)) as fit:
             result=compare_image(self.ref,o,"ref","im")

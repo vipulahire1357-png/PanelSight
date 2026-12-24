@@ -14,7 +14,9 @@ def geom(d):
                       label_reliable=label.status=="ok" and label.box_valid and bool(label.text))
 
 def usable(d):
-    return d.device.box_valid and d.boundary=="clear" and d.visibility.status=="visible"
+    # Whole-body visibility is diagnostic. Electrical features are evaluated separately.
+    return (d.device.box_valid and (d.boundary == "clear" or d.boundary_evidence in
+             ("physical_structure", "integrated_poles", "independent_holder", "separator_or_marker")))
 
 def layout(devices,axis=None):
     if not devices: return None
@@ -112,6 +114,12 @@ def correspondence(ref,obs,diagnostics=None):
         if not usable(refs[a]) or not usable(obsids[b]):
             diag["candidate_rejections"].append([a,b,"unclear_boundary_or_visibility"])
             return False
+        if refs[a].boundary == "ambiguous" or obsids[b].boundary == "ambiguous":
+            signature=terminal_signature(refs[a])
+            if (method not in ("local_order","local_neighbours","local_partial_order") or
+                min(len(ref),len(obs))<2 or not sum(signature) or signature!=terminal_signature(obsids[b])):
+                diag["candidate_rejections"].append([a,b,"ambiguous_physical_identity"])
+                return False
         pairs[a]=b; used.add(b); diag["methods"][a]=method
         return True
     lr=layout(ref)

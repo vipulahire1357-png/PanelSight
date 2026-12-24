@@ -1,5 +1,8 @@
 """Conservative comparison of bound evidence. Geometry proposes correspondence only."""
 import math
+from functools import lru_cache
+from spatial_engine.config import SpatialConfig
+from spatial_engine.geometry import DeviceFrame, compute_features, row_costs
 from inspection_engine.v2_schemas import PerceptionV2
 from adaptive_verification.absence import (AbsenceConfig, AbsenceTarget, AbsencePlan, _roi,
                                             execute_absence_plan)
@@ -55,7 +58,12 @@ class Registry:
             entry["support"].append(dict(image_id=image_id,box=observed_box))
         return entry
 
-def supported_ferrule(obs,device,side,spatial,adaptive):
+@lru_cache(maxsize=1)
+def geometry_config():
+    return SpatialConfig()
+
+
+def supported_ferrule(obs,device,side,spatial,adaptive,body=None,device_type=None):
     if not obs.box_valid: return False
     for decision in (adaptive or {}).get("decisions",[]):
         f=decision.get("finding") or {}
@@ -65,28 +73,33 @@ def supported_ferrule(obs,device,side,spatial,adaptive):
                 and not t["review_required"] for t in decision.get("tasks",[]))):
             return True
     if obs.association!="provider_observed" or obs.parent_device_id!=device or obs.row!=side: return False
-    if spatial is None: return True
+    def primary_geometry():
+        if body and obs.box_px:
+            profile=geometry_config().profile_for(device_type)
+            features=compute_features(DeviceFrame.from_box(body),obs.box_px,profile)
+            _, reasons=row_costs(features,side,profile)
+            if "ROW_SIDE_GATE" in reasons or "HORIZONTAL_GATE" in reasons: return False
+        return True
+    if spatial is None: return primary_geometry()
     a=next((a for a in spatial.get("associations",[]) if a["obs_id"]==obs.obs_id),None)
-    if not a: return False
+    if not a: return primary_geometry()
     if a["status"] in ("provider_supported","geometry_supported"):
         return a["selected_parent_device_id"]==device and a["selected_row"]==side
-    # A provider association can stand when geometry has insufficient evidence,
-    # provided it has a gate-passing candidate and no competing candidate.
-    if a["status"] in ("insufficient_evidence","unassigned"):
+    # Low whole-device visibility does not contradict a supported primary association.
+    if a["status"] == "insufficient_evidence":
+        conflicts={"PROVIDER_PARENT_CONFLICT","PROVIDER_ROW_CONFLICT","ROW_STATE_CONFLICT",
+                   "DEVICE_MARGIN_TOO_SMALL","ROW_MARGIN_TOO_SMALL","BOUNDARY_ZONE",
+                   "PHASE1_DUPLICATE_DETECTION"}
+        if set(a.get("reasons",[])) & conflicts: return False
         passed=sorted((c for c in a.get("candidates",[]) if c.get("passed_gates")),key=lambda c:c["cost"])
-        reasons=set(a.get("reasons",[]))
-        allowed={"AMBIGUOUS_DEVICE_BOUNDARY","OVERLAPPING_DEVICE_REGIONS"}
-        if not any(i.value=="DUPLICATE_DETECTION" for i in obs.issues):
-            allowed.add("PHASE1_DUPLICATE_DETECTION")
-        if reasons-allowed or not passed: return False
-        best=passed[0]
-        separated=len(passed)==1 or passed[1]["cost"]-best["cost"]>=.3
-        return separated and best["device_obs_id"]==device and best["row"]==side
+        return (primary_geometry() if not passed else
+                passed[0]["device_obs_id"]==device and passed[0]["row"]==side)
     return False
 
 def compare_image(reference, observed, ref_id, image_id, verification=None, reference_spatial=None, observed_spatial=None, reference_verification=None):
     r=PerceptionV2.model_validate(reference); o=PerceptionV2.model_validate(observed)
-    rd=[d for d in r.devices if d.device.box_valid]; od=[d for d in o.devices if d.device.box_valid]
+    rd=[d for d in [*r.devices,*r.partial_devices] if d.device.box_valid]
+    od=[d for d in [*o.devices,*o.partial_devices] if d.device.box_valid]
     diagnostics={}
     pairs,sim,reliable=correspondence(rd,od,diagnostics)
     byid={d.obs_id:d for d in od}
@@ -103,25 +116,47 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
             key=d.obs_id+":"+kind+":"+oid
             required[d.obs_id].append(key)
             lookup[(d.obs_id,kind,tuple(box or ()))]=key
-    if r.partial_devices or r.unassigned or any(not d.device.box_valid or d.unassigned for d in r.devices):
-        required["unresolved_reference"]=["unresolved_reference"]
-    for d in rd:
-        for side in ("upper","lower"):
-            if getattr(d.rows,side) not in ("present","empty") or (getattr(d.rows,side)=="present" and not getattr(d,side)):
-                required[d.obs_id].append(d.obs_id+":"+side+":unknown")
+    # Preserve unassigned electrical objects without blocking unrelated rows.
+    for v in r.unassigned:
+        required["unassigned:"+v.obs_id]=["unassigned:"+v.obs_id]
+    for d in [*r.devices,*r.partial_devices]:
+        if not d.device.box_valid:
+            required["unlocated:"+d.obs_id]=["unlocated:"+d.obs_id]
+        if d.obs_id in required:
+            required[d.obs_id].extend(d.obs_id+":unassigned:"+v.obs_id for v in d.unassigned)
     def row(device,label,expected,actual,result,eb=None,ob=None,code=None):
         kind=("Device Type" if label=="Device" else "Upper Ferrule" if label.startswith("Upper Ferrule")
               else "Lower Ferrule" if label.startswith("Lower Ferrule") else label)
         slot=lookup.get((device,kind,tuple(eb or ())))
+        reason=None
+        if result=="Incomplete":
+            reason=("Device correspondence could not be established." if label=="Device" else
+                    "Device label could not be evaluated." if label=="Device Label" else
+                    "Ferrule identification or association could not be evaluated." if "Ferrule" in label else
+                    "Expected electrical evidence could not be evaluated.")
         rows.append(dict(device=device,observation=label,expected=expected,observed=actual,
-                         result=result,expected_box=eb,observed_box=ob,code=code,slot=slot))
+                         result=result,reason=reason,expected_box=eb,observed_box=ob,code=code,slot=slot))
+    for v in r.unassigned:
+        row("Unassigned","Electrical observation",v.text,None,"Incomplete",v.box_px)
+    for d in rd:
+        for v in d.unassigned:
+            row(d.obs_id,"Unassigned electrical observation",v.text,None,"Incomplete",v.box_px)
+        for side in ("upper","lower"):
+            if getattr(d.rows,side) not in ("present","empty") or (getattr(d.rows,side)=="present" and not getattr(d,side)):
+                required[d.obs_id].append(d.obs_id+":"+side+":unknown")
+    def uncertain_reference_at(device, region):
+        candidates=[*device.unassigned,*r.unassigned]
+        return any(v.kind=="ferrule" and (
+            v.candidate_parent_device_id==device.obs_id or
+            (not v.candidate_parent_device_id and (not v.box_px or overlap(v.box_px,region)>0)))
+            for v in candidates)
     def finding(code,key,device,expected,actual,eb,ob,label,anchor=None):
         reg.add(code,key,CODES[code],expected,actual,ref_id,image_id,device,label,eb,ob,anchor)
     def absence(kind,key,device,expected,eb,projected,label):
         # An unassociated electrical observation may occupy this region.
         # Resolve it before asking for absence evidence.
         relevant = "ferrule" if kind=="ferrule_position" else "device_label" if kind=="device_label" else None
-        unresolved = [*o.unassigned, *(v for d in o.devices for v in d.unassigned)]
+        unresolved = [*o.unassigned, *(v for d in [*o.devices,*o.partial_devices] for v in d.unassigned)]
         if relevant and any(v.kind==relevant and (not v.box_px or overlap(v.box_px,projected)>0)
                             for v in unresolved):
             gaps.append("Additional coverage or verification is required.")
@@ -132,14 +167,15 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
         else:
             gaps.append("Additional coverage or verification is required.")
     # Establish terminal slots before comparing text, including across device sides.
-    slots={}
-    unmatched_observed_blocker=bool(o.unassigned or any(d.unassigned for d in od))
+    slots={}; terminal_coverage={}
+    unmatched_observed_blocker=bool(o.unassigned or any(d.unassigned for d in od) or
+        any(not d.device.box_valid for d in [*o.devices,*o.partial_devices]))
     for d in rd:
         if d.obs_id not in pairs: continue
         x=byid[pairs[d.obs_id]]
         for side in ("upper","lower"):
-            er=[v for v in getattr(d,side) if supported_ferrule(v,d.obs_id,side,reference_spatial,reference_verification)]
-            ob=[v for v in getattr(x,side) if supported_ferrule(v,x.obs_id,side,observed_spatial,verification)]
+            er=[v for v in getattr(d,side) if supported_ferrule(v,d.obs_id,side,reference_spatial,reference_verification,d.device.box_px,d.device_type)]
+            ob=[v for v in getattr(x,side) if supported_ferrule(v,x.obs_id,side,observed_spatial,verification,x.device.box_px,x.device_type)]
             if len(ob)!=len(getattr(x,side)): unmatched_observed_blocker=True
             if len(er)!=len(getattr(d,side)) or len(ob)!=len(getattr(x,side)):
                 gaps.append("Ferrule association is incomplete.")
@@ -227,7 +263,7 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
             if cmp in ("confusable","unavailable"): gaps.append("Verify the device label.")
             row(d.obs_id,"Device Label",a.text,b.text,CODES[code] if code else "Match" if cmp=="match" else "Incomplete",a.box_px,b.box_px,code)
         else:
-            gaps.append("Provide a clearer device label image.")
+            gaps.append("Device label could not be evaluated.")
             row(d.obs_id,"Device Label",a.text,b.text,"Incomplete",a.box_px,b.box_px)
         for side in ("upper","lower"):
             er,ob,aligned=slots[(d.obs_id,side)]
@@ -238,13 +274,14 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                 if a is None:
                     # Additional ferrule must be on a verified side with a complete expected row.
                     if (getattr(d.rows,side) in ("present","empty") and getattr(x.rows,side)=="present"
-                        and len(er)==len(getattr(d,side)) and not d.unassigned and not r.unassigned and
-                        not r.partial_devices and len(ob)>len(er) and
+                        and len(er)==len(getattr(d,side)) and
+                        not uncertain_reference_at(d,project_box(b.box_px,x.device.box_px,d.device.box_px)) and
+                        len(ob)>len(er) and
                         all(q.observed is not None for q in aligned if q.expected is not None)):
                         finding("EXTRA_FERRULE",[d.obs_id,side,b.obs_id],d.obs_id,None,b.text,None,b.box_px,label,
                                 project_box(b.box_px,x.device.box_px,d.device.box_px))
                         row(d.obs_id,label,None,b.text,"Extra Ferrule",None,b.box_px,"EXTRA_FERRULE")
-                    else: gaps.append("Provide a clearer terminal view.")
+                    else: gaps.append("Terminal association could not be established.")
                     continue
                 if a.status!="ok" or not a.text:
                     row(d.obs_id,label,a.text,b.text if b else None,"Incomplete",a.box_px,b.box_px if b else None)
@@ -265,8 +302,7 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                         else:
                             row(d.obs_id,label,a.text,None,CODES[code],a.box_px,None,code)
                         continue
-                    if (len(ob)!=len(getattr(x,side)) or len(er)!=len(getattr(d,side)) or
-                            d.unassigned or r.unassigned or r.partial_devices):
+                    if (len(ob)!=len(getattr(x,side)) or len(er)!=len(getattr(d,side)) or d.unassigned):
                         row(d.obs_id,label,a.text,None,"Incomplete",a.box_px)
                         continue
                     projected=project_box(a.box_px,d.device.box_px,x.device.box_px)
@@ -290,33 +326,41 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                         code="WRONG_FERRULE_ID"
                         ident=[d.obs_id,side,a.obs_id]
                     elif cmp!="match": gaps.append("Verify the ferrule identification.")
-                else: gaps.append("Provide a clearer ferrule image.")
+                else: gaps.append("Ferrule identification could not be evaluated.")
                 if code:
                     finding(code,ident,d.obs_id,a.text,b.text,a.box_px,b.box_px,label)
                 row(d.obs_id,label,a.text,b.text,CODES[code] if code else
-                    "Match" if compare(a.text,b.text)=="match" else "Incomplete",a.box_px,b.box_px,code)
+                    "Match" if a.status==b.status=="ok" and compare(a.text,b.text)=="match" else "Incomplete",a.box_px,b.box_px,code)
+        for v in x.unassigned:
+            row(d.obs_id,"Unassigned ferrule",None,v.text,"Incomplete",None,v.box_px)
         if d.unassigned or x.unassigned:
             gaps.append("Ferrule association is incomplete.")
-            row(d.obs_id,"Ferrule association",None,None,"Incomplete")
         for side in ("upper","lower"):
             expected_state=getattr(d.rows,side); observed_state=getattr(x.rows,side)
             if expected_state=="empty" and not getattr(d,side):
                 if observed_state=="empty" and not getattr(x,side):
                     row(d.obs_id,side.title()+" terminals","Empty","Empty","Match")
                 elif observed_state=="present" and getattr(x,side) and all(
-                        supported_ferrule(v,x.obs_id,side,observed_spatial,verification) for v in getattr(x,side)):
+                        supported_ferrule(v,x.obs_id,side,observed_spatial,verification,x.device.box_px,x.device_type) for v in getattr(x,side)):
                     row(d.obs_id,side.title()+" terminals","Empty","Extra","Extra Ferrule",code="EXTRA_FERRULE")
                 else:
                     row(d.obs_id,side.title()+" terminals","Empty",None,"Incomplete")
+            terminal_coverage[d.obs_id+":"+side]=observed_state in ("present","empty")
             if expected_state not in ("present","empty") or observed_state not in ("present","empty"):
-                gaps.append("Provide a complete terminal view.")
+                gaps.append("Expected terminal region was not fully observed.")
                 row(d.obs_id,side.title()+" terminals",None,None,"Incomplete")
+    reverse={v:k for k,v in pairs.items()}
+    for v in o.unassigned:
+        row(reverse.get(v.candidate_parent_device_id,"Unassigned"),"Unassigned electrical observation",
+            None,v.text,"Incomplete",None,v.box_px)
     matched=set(pairs.values())
     for d in od:
         if d.obs_id in matched: continue
         # Only classify an extra device inside reliably projected reference coverage.
-        if (reliable and len(pairs)>=2 and sim and usable(d) and not r.partial_devices and
-                not r.unassigned and all(usable(v) and v.device_type not in ("unknown","other") for v in rd)):
+        if (reliable and len(pairs)>=2 and sim and usable(d) and d.boundary!="ambiguous" and
+                d.device_type not in ("unknown","other") and
+                all(dv.device.box_valid for dv in [*r.devices,*r.partial_devices]) and
+                all(usable(v) and v.device_type not in ("unknown","other") for v in rd)):
             c=math.cos(sim.theta); s=math.sin(sim.theta)
             x=(d.device.box_px[0]+d.device.box_px[2])/2-sim.tx
             y=(d.device.box_px[1]+d.device.box_px[3])/2-sim.ty
@@ -329,15 +373,15 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                 continue
         gaps.append("Device correspondence is incomplete.")
         unmatched_observed_blocker=True
-    if r.partial_devices or o.partial_devices or o.unassigned or r.unassigned:
-        gaps.append("Provide complete device coverage.")
+    if r.unassigned or o.unassigned:
+        gaps.append("Electrical observations could not be associated.")
     if not rd: gaps.append("Reference coverage is unavailable.")
     diagnostics.update(compared_ferrules=sum(r["observation"].startswith(("Upper Ferrule","Lower Ferrule"))
                        and (r["result"]=="Match" or bool(r["code"])) for r in rows),
                        unresolved_observations=sum(not r["code"] and r["result"]!="Match" for r in rows),
                        coverage_gaps=list(dict.fromkeys(gaps)))
     return dict(rows=rows,findings=list(reg.items.values()),pending=pending,gaps=list(dict.fromkeys(gaps)),
-                correspondence=pairs,alignment_reliable=reliable,required_slots=required,diagnostics=diagnostics,
+                correspondence=pairs,alignment_reliable=reliable,required_slots=required,terminal_coverage=terminal_coverage,diagnostics=diagnostics,
                 unmatched_observed_blocker=unmatched_observed_blocker)
 
 def _verified_unreadable(obs_id, verification):
@@ -380,7 +424,7 @@ def apply_absences(result, evidence, ref_id, image_id):
     for i,t in enumerate(candidates):
         d=decisions.get(i)
         if not d or d.outcome!="confirmed_empty":
-            result["gaps"].append("Provide a clearer or additional photograph.")
+            result["gaps"].append("Absence could not be confirmed.")
             continue
         if t.get("position"):
             pos=t["position"]; code="INCORRECT_FERRULE_POSITION"
@@ -388,7 +432,7 @@ def apply_absences(result, evidence, ref_id, image_id):
                     pos["device"],"Ferrule",pos["expected_box"],pos["observed_box"])
             for row in result["rows"]:
                 if row["expected_box"] in (t["expected_box"],pos["expected_box"]):
-                    row.update(result=CODES[code],code=code)
+                    row.update(result=CODES[code],code=code,reason=None)
             continue
         code={"device":"MISSING_DEVICE","device_label":"MISSING_DEVICE_LABEL",
               "ferrule_position":"MISSING_FERRULE"}[t["kind"]]
@@ -396,7 +440,7 @@ def apply_absences(result, evidence, ref_id, image_id):
                 t["label"],t["expected_box"],None)
         for row in result["rows"]:
             if row["device"]==t["device"] and row["observation"]==t["label"] and row["expected_box"]==t["expected_box"]:
-                row.update(result=CODES[code],code=code,observed=None,observed_box=None)
+                row.update(result=CODES[code],code=code,reason=None,observed=None,observed_box=None)
     result["findings"]=list(reg.items.values())
     result["gaps"]=list(dict.fromkeys(result["gaps"]))
     result["pending"]=[]
@@ -449,7 +493,7 @@ def reconcile_photographs(reports):
                             row.get("observed_box") is not None and any(s["image_id"]==image_id and
                             s["box"]==row.get("observed_box") for s in f["support"])):
                             rejected.add(f["id"])
-            row.update(code=None,result="Additional evidence required")
+            row.update(code=None,result="Incomplete",reason="Photographs contain conflicting observations.")
             for image in reports:
                 if image["image_id"]==image_id:
                     image["comparison"].setdefault("gaps",[]).append("Photographs contain conflicting observations.")
