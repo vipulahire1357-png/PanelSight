@@ -59,10 +59,13 @@ def setup(request):
         jobs = list(v.jobs.all())
         latest = max(jobs, key=lambda j: j.created_at)
         rows.append({"vertical": v, "job": latest, "count": sum(r.job_id is not None for r in v.references.all())})
+    from .services.inspection import reference_options
+    choices=[dict(project=p,options=reference_options(p)) for p in active]
     return render(request, "webapp/inspection_setup.html", {"projects": active, "all_projects": Project.objects.all(),
         "selected_project": selected.project if selected else selected_project,
         "active_verticals": Vertical.objects.filter(project__is_archived=False).select_related("project"),
         "selected": selected, "pending": pending, "rows": rows, "filter": filter_id,
+        "reference_choices": [c for c in choices if c["options"]],
         "generation_key": uuid.uuid4(), "submission_key": uuid.uuid4()})
 
 @require_POST
@@ -158,3 +161,10 @@ def image_file(request, pk, kind):
     response["Cache-Control"] = "private, no-store"
     return response
 
+
+@require_POST
+@api_errors
+def reference_choice(request, pk):
+    from .services.inspection import choose_reference
+    choose_reference(pk,value(request,"vertical",240),uuid.UUID(value(request,"job",40)))
+    return JsonResponse({"ok":True})

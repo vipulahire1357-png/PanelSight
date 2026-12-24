@@ -1,0 +1,61 @@
+{% extends "webapp/base.html" %}{% load static %}
+{% block title %}Inspection{% endblock %}{% block heading %}Inspection{% endblock %}
+{% block subtitle %}Prepare and inspect verticals for a manufactured panel.{% endblock %}
+{% block page_scripts %}<script defer src="{% static 'webapp/js/inspection.js' %}"></script>{% endblock %}
+{% block content %}
+<section class="card"><h2>Inspection Details</h2>
+<form method="post" action="{% url 'inspection-start' %}">{% csrf_token %}
+<label>Select Project<select name="project" required><option value="">Select active project</option>
+{% for p in projects %}<option value="{{ p.id }}" {% if session.project_id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
+<div class="fields"><label>Panel ID<input name="panel_id" maxlength="120" value="{{ session.panel_id }}" required></label>
+<label>Inspector Name<input name="inspector_name" maxlength="120" value="{{ session.inspector_name }}" required></label></div>
+<button type="submit">Start Inspection</button></form>
+{% if session %}<p class="context">Current inspection · {{ session.project.name }} / {{ session.panel_id }} · {{ session.inspector_name }}</p>
+<small>Starting another inspection creates a separate session.</small>{% endif %}</section>
+<section class="card"><h2>Inspection Preparation</h2>
+{% if session %}
+<label>Vertical ID<select id="inspection-vertical"><option value="">Select vertical</option>
+{% for v in verticals %}<option value="{{ v.key }}" {% if selected == v.key %}selected{% endif %}>{{ v.name }}</option>{% endfor %}</select></label>
+{% if ambiguous %}<p class="context">Conflicting Golden Reference sets require resolution in Inspection Setup · {{ ambiguous|join:", " }}. These verticals are unavailable for inspection.</p>{% endif %}
+{% if not verticals %}<p class="muted">No unambiguous completed Golden References are available for this project. Check Inspection Setup.</p>{% endif %}
+{% if selected %}
+<form id="inspection-prepare" action="{% url 'inspection-prepare' session.id %}" method="post" enctype="multipart/form-data">{% csrf_token %}
+<input type="hidden" name="vertical" value="{{ selected }}"><input type="hidden" name="submission_key" value="{{ submission_key }}">
+<input type="hidden" name="replace"><input type="hidden" name="crop" id="crop-value">
+<label>Device Name<select name="reference" required><option value="">Select reference image</option>
+{% for r in refs %}<option value="{{ r.id }}">{{ r.name }} · {{ forloop.counter }}</option>{% endfor %}</select></label>
+<div class="actions"><label class="button secondary upload">Upload Image<input id="image-input" name="image" type="file" accept="image/jpeg,image/png,image/webp,image/bmp,image/tiff"></label>
+<button type="button" class="secondary" id="open-camera">Take Photo</button><span id="file-name"></span></div>
+<div id="crop-area" hidden><div class="actions"><b>Manual Crop</b><button class="secondary" type="button" id="reset-crop">Reset Crop</button><span id="crop-size"></span></div>
+<div class="canvas-wrap"><canvas id="crop-canvas" aria-label="Crop selection"></canvas></div></div>
+<div class="actions"><button type="submit">Submit</button><button type="button" class="secondary" id="cancel-replace" hidden>Cancel Replace</button></div>
+</form>
+<div class="divider"></div><h3>Prepared Images</h3>
+{% for i in prepared %}<article class="prepared-row"><img src="{% url 'inspection-image-file' i.id %}" alt="Prepared crop">
+<div><b>{{ i.reference.device_name }}</b><small>Prepared</small></div><div class="actions">
+<button class="secondary" type="button" data-replace="{{ i.id }}" data-reference="{{ i.reference_id }}">Replace</button>
+<button class="secondary" type="button" data-remove="{% url 'inspection-remove' session.id i.id %}">Remove</button></div></article>
+{% empty %}<p class="muted">No prepared images for this vertical.</p>{% endfor %}
+{% if prepared_batch %}<form id="inspect-form" action="{% url 'inspection-submit' session.id prepared_batch %}" method="post">{% csrf_token %}
+<input type="hidden" name="request_key" value="{{ request_key }}"><button type="submit">Inspect</button></form>{% endif %}
+{% elif prepared %}<p class="context">Reference selection changed. Remove the prepared images and submit them again with the current reference set.</p>{% endif %}{% else %}<p class="muted">Start an inspection to select a vertical.</p>{% endif %}</section>
+<section class="card"><h2>Inspection Results</h2>
+<form method="get"><label>Select Project<select name="filter" id="inspection-filter"><option value="">All projects</option>
+{% for p in all_projects %}<option value="{{ p.id }}" {% if filter_project == p.id|stringformat:"s" %}selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
+{% if session %}<input type="hidden" name="session" value="{{ session.id }}"><input type="hidden" name="vertical" value="{{ selected }}">{% endif %}
+<button class="secondary" type="submit">Filter</button></form>
+{% for row in rows %}<article class="vertical-row"><div><b>{{ row.batch.session.project.name }} / {{ row.batch.session.panel_id }} / {{ row.batch.reference_vertical.vertical_id }}</b>
+<small>Inspector · {{ row.batch.session.inspector_name }} · {{ row.count }} images · {{ row.batch.submitted_at|date:"Y-m-d H:i" }} UTC</small>
+<small {% if row.batch.state == "queued" or row.batch.state == "processing" %}data-inspection-status="{% url 'inspection-status' row.batch.id %}"{% endif %}>{{ row.state }} · {{ row.batch.verdict|default:"Quality pending" }} · {{ row.summary }}</small></div>
+<a class="button secondary" href="{{ row.url }}">Open</a></article>
+{% empty %}<p class="muted">No submitted inspections.</p>{% endfor %}</section>
+{% if selected %}<dialog id="camera-dialog"><div class="camera-head"><h2>Take Photo</h2><button class="secondary" type="button" id="close-camera">Cancel</button></div>
+<label>Camera<select id="camera-select"></select></label>
+<video id="camera-video" autoplay playsinline></video><canvas id="capture-canvas" hidden></canvas>
+<p id="camera-error" role="alert"></p><div class="actions"><button type="button" id="capture-photo">Capture Photo</button>
+<button type="button" class="secondary" id="retake-photo" hidden>Retake</button><button type="button" id="use-photo" hidden>Use Photo</button></div></dialog>
+{% endif %}
+{% endblock %}
+
+
+

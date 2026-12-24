@@ -1,6 +1,6 @@
 # ABB PanelSight
 
-Inspection Setup is the first implemented page. Create projects and verticals, prepare one or more image crops, and generate golden reference evidence through ABBY.
+Create Golden References in Inspection Setup, inspect manufactured panel verticals, and explore stored comparison results.
 
 ## Start locally
 
@@ -42,5 +42,4 @@ No live test was run during implementation. Automated tests use synthetic images
 
 Prepared images and jobs persist in SQLite and `media/`. The web process starts a worker after generation. Queued and expired jobs resume when the setup page or job status is requested. To process pending jobs independently, run `manage.py process_reference_queue`. A restarted job may repeat an in-flight provider request whose result was never committed. Completed images are retained and are not retried.
 
-See [implementation notes](docs/inspection_setup.md) and [file inventory](docs/file_inventory.md) for the model, reused algorithms, test coverage and Page 2 readiness.
-
+See [Inspection and Results](docs/inspection_results.md) for the workflow, implementation report, limitations and testing instructions. Setup notes remain in [inspection_setup.md](docs/inspection_setup.md).

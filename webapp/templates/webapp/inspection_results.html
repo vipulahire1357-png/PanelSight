@@ -1,0 +1,41 @@
+{% extends "webapp/base.html" %}{% load static %}
+{% block title %}Inspection Results{% endblock %}{% block heading %}Inspection Results{% endblock %}
+{% block subtitle %}Explore stored inspection evidence and quality results.{% endblock %}
+{% block page_scripts %}<script defer src="{% static 'webapp/js/inspection.js' %}"></script>{% endblock %}
+{% block content %}
+{{ filter_data|json_script:"result-data" }}
+<section class="card"><h2>Filter</h2>
+<form method="get" id="result-filter"><div class="fields">
+<label>Project Name<select name="project" id="result-project"><option value="">All projects</option>
+{% for p in projects %}<option value="{{ p.id }}" {% if project_id == p.id|stringformat:"s" %}selected{% endif %}>{{ p.name }}{% if p.is_archived %} (Archived){% endif %}</option>{% endfor %}</select></label>
+<label>Panel ID<select name="panel" id="result-panel"><option value="">All panels</option>
+{% for p in panels %}<option value="{{ p }}" {% if panel == p %}selected{% endif %}>{{ p }}</option>{% endfor %}</select></label>
+<label>Vertical ID<select name="vertical" id="result-vertical"><option value="">All verticals</option>
+{% for v in verticals %}<option value="{{ v }}" {% if vertical == v %}selected{% endif %}>{{ v }}</option>{% endfor %}</select></label>
+</div><button type="submit">Apply</button></form></section>
+<section class="card"><h2>Inspection Results</h2>
+{% for group in groups %}
+<details class="reference-detail"><summary class="{{ group.quality }}">{{ group.project.name }} · {{ group.verdict|default:"Incomplete" }}</summary>
+<p class="muted">Current submitted inspections across the project. Uninspected panels are outside this status.</p>
+{% if group.verdict == "MATCH" %}<p>No defects detected.</p>{% elif group.verdict == "DEFECT" %}<p class="defect">{{ group.summary }}</p>{% else %}<p>Additional inspection coverage is required.</p>{% endif %}
+{% for row in group.rows %}
+<details class="reference-detail"><summary class="{{ row.quality }}">{{ row.batch.session.panel_id }} / {{ row.batch.reference_vertical.vertical_id }} · {{ row.batch.verdict|default:"Quality pending" }}</summary>
+<small {% if row.batch.state == "queued" or row.batch.state == "processing" %}data-inspection-status="{% url 'inspection-status' row.batch.id %}"{% endif %}>{{ row.batch.session.inspector_name }} · {{ row.batch.submitted_at|date:"Y-m-d H:i" }} UTC · {{ row.state }} · {% if row.current %}Current attempt{% else %}Previous attempt{% endif %}</small>
+<small>Current panel quality · {{ row.panel_verdict|default:"Incomplete" }}</small>
+<p class="{{ row.quality }}">{{ row.summary }}</p>
+{% if row.can_retry %}<form class="retry-inspection" action="{% url 'inspection-retry' row.batch.id %}" method="post">{% csrf_token %}<button class="secondary" type="submit">Retry failed images</button></form>{% endif %}
+{% for ref in row.details %}<details class="reference-detail"><summary>{{ ref.name }}</summary>
+{% for image in ref.images %}{% for device in image.devices %}
+<details class="device-detail"><summary class="{{ device.quality }}">Device {{ device.name }} · {{ device.summary }}</summary>
+<div class="comparison-view" data-comparison>
+<div><h4>Golden Reference</h4><div class="view-image" data-side="expected"><img src="{{ image.reference_url }}" alt="Golden Reference crop"><div class="marks"></div></div></div>
+<div><h4>Inspected Image</h4><div class="view-image" data-side="observed"><img src="{{ image.image_url }}" alt="Inspected crop"><div class="marks"></div></div></div>
+<div class="comparison-table"><table><thead><tr><th>Device / Observation</th><th>Expected ID</th><th>Observed ID</th><th>Result</th></tr></thead>
+<tbody>{% for obs in device.rows %}<tr class="{% if obs.code %}defect{% elif obs.result == 'Match' %}match{% endif %}">
+<td><button type="button" class="observation">{{ obs.observation }}</button>{{ obs|json_script }}</td>
+<td>{{ obs.expected|default:"—" }}</td><td>{{ obs.observed|default:"—" }}</td><td>{{ obs.result }}</td></tr>{% endfor %}</tbody></table></div>
+</div></details>{% endfor %}{% endfor %}</details>{% endfor %}
+</details>{% endfor %}</details>{% empty %}<p class="muted">No submitted inspections match these filters.</p>{% endfor %}
+</section>{% endblock %}
+
+

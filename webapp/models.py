@@ -9,6 +9,7 @@ class Project(models.Model):
     name = models.CharField(max_length=120)
     name_key = models.CharField(max_length=240, editable=False)
     description = models.TextField(blank=True, max_length=2000)
+    reference_choices = models.JSONField(default=dict, blank=True)
     is_archived = models.BooleanField(default=False, db_index=True)
     created_at = models.DateTimeField(auto_now_add=True)
     archived_at = models.DateTimeField(null=True, blank=True)
@@ -96,3 +97,5 @@ class ReferenceImage(models.Model):
     class Meta:
         ordering = ["created_at"]
 
+
+from .inspection_models import InspectionSession, InspectionBatch, InspectionImage, InspectionComparison

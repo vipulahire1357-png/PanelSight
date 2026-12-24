@@ -25,6 +25,9 @@
     try { await work(form); } catch (e) { window.panelNotice(e.message,true); }
     finally { button.disabled=false; }
   };
+  document.querySelectorAll('.reference-choice').forEach(f=>f.addEventListener('submit',e=>submit(e,async form=>{
+    await post(form.action,new FormData(form)); location.reload();
+  })));
   $('#project-form')?.addEventListener('submit',e => submit(e,async f => {
     const result=await post(f.action,new FormData(f)); navigate({vertical:'',filter:'',project:result.id});
   }));
@@ -102,4 +105,3 @@
     } catch { /* Poll again on the next interval. */ } finally { polling=false; }
   },3000);
 })();
-

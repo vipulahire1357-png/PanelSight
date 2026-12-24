@@ -47,6 +47,14 @@
 <form method="get" id="filter-form"><label>Select Project<select name="filter" id="history-filter"><option value="">All projects</option>
 {% for p in all_projects %}<option value="{{ p.id }}" {% if filter == p.id|stringformat:"s" %}selected{% endif %}>{{ p.name }}{% if p.is_archived %} (Archived){% endif %}</option>{% endfor %}</select></label>
 {% if selected %}<input type="hidden" name="vertical" value="{{ selected.id }}">{% endif %}</form>
+{% for choice in reference_choices %}{% for option in choice.options %}
+<form class="reference-choice context" action="{% url 'reference-choice' choice.project.id %}" method="post">{% csrf_token %}
+<input type="hidden" name="vertical" value="{{ option.key }}">
+<label>{{ choice.project.name }} / {{ option.name }} · Canonical Golden Reference
+<select name="job" required><option value="">Select completed reference set</option>
+{% for job in option.jobs %}<option value="{{ job.id }}" {% if option.selected == job.id %}selected{% endif %}>{{ job.panel }} · {{ job.created|date:"Y-m-d H:i" }} · {{ job.id }}</option>{% endfor %}</select></label>
+<button class="secondary" type="submit">Use Reference Set</button></form>
+{% endfor %}{% endfor %}
 <div id="vertical-list">{% for row in rows %}<article class="vertical-row">
 <div><b>{{ row.vertical.project.name }} / {{ row.vertical.panel_id }} / {{ row.vertical.vertical_id }}</b>
 <small>Admin Name · {{ row.vertical.admin_name }}{% if row.vertical.description %} · {{ row.vertical.description }}{% endif %}</small>
@@ -59,4 +67,3 @@
 <p id="camera-error" role="alert"></p><div class="actions"><button type="button" id="capture-photo">Capture Photo</button>
 <button type="button" class="secondary" id="retake-photo" hidden>Retake</button><button type="button" id="use-photo" hidden>Use Photo</button></div></dialog>
 {% endblock %}
-
