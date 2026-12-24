@@ -99,3 +99,18 @@ def group_positions(items: list, key_u, key_w, merge: float) -> list[list]:
                 continue
         groups.append([item])
     return groups
+
+def align_terminal_row(expected_u, observed_u):
+    """Order-preserving terminal matching tolerant of sleeve and device-box shifts."""
+    pairs,offset=align_with_offset(expected_u,[.09]*len(expected_u),observed_u,gate=1.5,max_offset=.04)
+    if len(expected_u)!=len(observed_u) or not expected_u:
+        return pairs,offset
+    if all(p.expected is not None and p.observed is not None for p in pairs):
+        return pairs,offset
+    # Equal, independently associated rows can use their physical order when
+    # their relative spacing agrees after a modest row translation.
+    shifts=[o-e for e,o in zip(expected_u,observed_u)]
+    shift=statistics.median(shifts)
+    if abs(shift)<=.35 and max(abs(v-shift) for v in shifts)<=.18:
+        return [AlignedPair(i,i,round(abs(v-shift),6)) for i,v in enumerate(shifts)],shift
+    return pairs,offset

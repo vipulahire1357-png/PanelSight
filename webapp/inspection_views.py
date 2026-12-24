@@ -186,7 +186,6 @@ def details(b):
 
 @require_GET
 def results_page(request):
-    worker.resume_pending()
     project_id=query_id(request,"project"); batch_id=query_id(request,"batch")
     panel=request.GET.get("panel",""); vertical=request.GET.get("vertical","")
     if len(panel)>120 or len(vertical)>120: raise Http404
@@ -239,12 +238,3 @@ def results_page(request):
         verticals=verticals,project_id=str(project_id or ""),panel=panel,vertical=vertical,
         filter_data=[dict(project=str(b.session.project_id),panel=b.session.panel_id,vertical=b.reference_vertical.vertical_id) for b in all_batches],
         batch_id=batch_id,groups=groups.values()))
-
-
-
-
-
-
-
-
-

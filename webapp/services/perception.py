@@ -38,6 +38,28 @@ def display_perception(primary, adaptive):
                    box_ai=pixels_to_ai(box, p.image.original_width, p.image.original_height))
         if obs["kind"] == "device_label":
             obs.update(label_visibility="present", absence_evidence=False)
+    # Project accepted structure/association checks into this derived view only.
+    # The original extraction remains unchanged in storage.
+    devices={d["obs_id"]:d for d in data["devices"]}
+    for decision in adaptive.get("decisions",[]):
+        finding=decision.get("finding") or {}
+        tasks=decision.get("tasks",[])
+        accepted={t["task"] for t in tasks if t["outcome"] in ("resolved","confirmed") and not t["review_required"]}
+        d=devices.get(decision["obs_id"])
+        if d and "device_structure" in accepted and finding.get("device_visibility")=="visible" and finding.get("boundary")=="clear":
+            d["visibility"]["status"]="visible"; d["boundary"]="clear"
+        obs=observations.get(decision["obs_id"])
+        parent=finding.get("parent_device_obs_id"); side=finding.get("row")
+        if not (obs and obs["kind"]=="ferrule" and "association" in accepted and finding.get("connection_visible")
+                and parent in devices and side in ("upper","lower")):
+            continue
+        if obs.get("parent_device_id") not in (None,parent): continue
+        for device in [*data["devices"],*data["partial_devices"]]:
+            for field in ("upper","lower","unassigned"):
+                device[field]=[v for v in device[field] if v["obs_id"]!=obs["obs_id"]]
+        data["unassigned"]=[v for v in data["unassigned"] if v["obs_id"]!=obs["obs_id"]]
+        obs.update(parent_device_id=parent,candidate_parent_device_id=None,row=side,association="provider_observed")
+        devices[parent][side].append(obs)
     return PerceptionV2.model_validate(data)
 
 async def generate_reference(data, client, config):
@@ -74,4 +96,3 @@ async def generate_reference(data, client, config):
 
 async def open_client(config):
     return await AbbyClient(config).open()
-

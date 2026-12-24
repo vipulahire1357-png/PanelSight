@@ -59,9 +59,22 @@ class ComparisonTests(SimpleTestCase):
     def codes(self,result):
         return [f["code"] for f in result["findings"]]
 
+    def assert_complete_match(self,r,o):
+        from webapp.services.coverage import aggregate_evidence
+        result=self.compare(r,o)
+        self.assertEqual(len(result["correspondence"]),len(r["devices"]))
+        self.assertEqual(result["findings"],[])
+        self.assertEqual(result["gaps"],[])
+        expected=2*len(r["devices"])+sum(len(d["upper"])+len(d["lower"]) for d in r["devices"])
+        self.assertEqual(len(result["rows"]),expected)
+        self.assertTrue(all(x["result"]=="Match" and x["expected"]==x["observed"] for x in result["rows"]))
+        report=aggregate_evidence([dict(image_id="image",reference_id="reference",state="completed",comparison=result)],[dict(id="reference")])
+        self.assertEqual(report["verdict"],"MATCH")
+        self.assertEqual(report["coverage"]["reference"]["resolved"],expected)
+
     def test_match_and_independent_defects(self):
         r=self.single(); o=copy.deepcopy(r)
-        self.assertEqual(self.codes(self.compare(r,o)),[])
+        self.assert_complete_match(r,o)
         d=o["devices"][0]; d["device_type"]="fuse"; d["device_id"]["text"]="Q9"
         d["upper"][1]["text"]="F99"
         self.assertCountEqual(self.codes(self.compare(r,o)),["WRONG_DEVICE_TYPE","WRONG_DEVICE_LABEL","WRONG_FERRULE_ID"])
@@ -165,7 +178,7 @@ class ComparisonTests(SimpleTestCase):
                 if obj["box_px"]:
                     x,y,xx,yy=obj["box_px"]
                     set_box(obj,[int(x*.8+35),int(y*.8+25),int(xx*.8+35),int(yy*.8+25)])
-        self.assertEqual(self.codes(self.compare(r,o)),[])
+        self.assert_complete_match(r,o)
         o=copy.deepcopy(r); o["devices"][0]["upper"][0]["text"]="FII"
         result=self.compare(r,o)
         self.assertEqual(self.codes(result),[])
@@ -218,7 +231,7 @@ class ComparisonTests(SimpleTestCase):
                      int(max(a for a,b in pts)),int(max(b for a,b in pts))]
                 if box[3]>600: box[3]=600
                 set_box(obj,box)
-        self.assertEqual(self.codes(self.compare(r,o)),[])
+        self.assert_complete_match(r,o)
 
     def test_missing_device_with_two_anchors_has_no_cascading_findings(self):
         from webapp.services.comparison import project_box
@@ -383,3 +396,43 @@ class WorkflowTests(TransactionTestCase):
 
 
 
+
+    def test_offline_recomparison_preserves_original_and_evidence(self):
+        from webapp.services.recomparison import recompute
+        from webapp.services.inspection import hash_json
+        async def reference_evidence():
+            async with client_for(primary_response()) as client:
+                return await perception.generate_reference(image_bytes(),client,config())
+        primary,verification,_,_=asyncio.run(reference_evidence())
+        self.ref.metadata=primary; self.ref.verification=verification
+        self.ref.save(update_fields=["metadata","verification"])
+        image=self.prepare(); batch=inspection.submit(self.session,image.batch_id,uuid.uuid4())
+        async def open_mock(cfg): return await client_for(primary_response()).open()
+        with patch.object(inspection_worker,"engine_settings",return_value=config()), patch.object(inspection_worker,"open_client",open_mock):
+            inspection_worker.run(batch.id)
+        batch.refresh_from_db(); image.refresh_from_db()
+        old=batch.comparison.report; old_hash=batch.comparison.sha256
+        original_evidence=copy.deepcopy(image.evidence)
+        self.assertEqual(hash_json(old),old_hash)
+        with patch.object(inspection_worker,"open_client",side_effect=AssertionError("No network")):
+            result=recompute(batch.id)
+            self.assertEqual(result["verdict"],"MATCH")
+            batch.comparison.refresh_from_db()
+            self.assertEqual(batch.comparison.sha256,old_hash)
+            result=recompute(batch.id,apply=True)
+        self.assertEqual(result["previous_result"]["report"],old)
+        self.assertEqual(result["previous_result"]["sha256"],old_hash)
+        image.refresh_from_db()
+        self.assertEqual(image.evidence,original_evidence)
+
+    def test_recomparison_rejects_corrupted_report(self):
+        from webapp.services.recomparison import recompute
+        image=self.prepare(); batch=inspection.submit(self.session,image.batch_id,uuid.uuid4())
+        async def open_mock(cfg): return await client_for(primary_response()).open()
+        with patch.object(inspection_worker,"engine_settings",return_value=config()), patch.object(inspection_worker,"open_client",open_mock):
+            inspection_worker.run(batch.id)
+        batch.refresh_from_db()
+        from webapp.inspection_models import InspectionComparison
+        InspectionComparison.objects.filter(batch=batch).update(sha256="0"*64)
+        with self.assertRaisesRegex(ValueError,"integrity"):
+            recompute(batch.id,apply=True)

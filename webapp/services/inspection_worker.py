@@ -14,10 +14,12 @@ from inspection_engine import AdvancedInspectionEngine, AdvancedInspectionOption
 from spatial_engine import analyze_spatial
 from ..inspection_models import InspectionBatch, InspectionImage, InspectionComparison
 from .references import engine_settings
-from .perception import open_client, display_perception
+from .perception import open_client
 from .storage import read_evidence
 from .inspection import hash_json
-from .comparison import compare_image, verify_absences, apply_absences, consolidate, reconcile_photographs
+from .comparison import verify_absences, apply_absences
+from .coverage import aggregate_evidence
+from .evidence_comparison import compare_evidence
 
 log = logging.getLogger(__name__)
 LEASE = timedelta(minutes=2)
@@ -44,25 +46,10 @@ def finalize(batch_id, token):
         images=list(batch.images.order_by("created_at", "id"))
         reports=[{"image_id":str(i.id), "reference_id":str(i.reference_id), "state":i.state,
                   "comparison":i.evidence.get("comparison", {})} for i in images]
-        reports=reconcile_photographs(reports)
-        findings=consolidate(reports)
-        covered={str(i.reference_id) for i in images if i.state=="completed" and
-                 not i.evidence.get("comparison", {}).get("gaps")}
-        required={r["id"] for r in batch.reference_snapshot}
-        complete=bool(required) and required <= covered and all(i.state=="completed" for i in images)
-        # Repeated photos with conflicting outcomes cannot establish a clean match.
-        for image in reports:
-            if image["comparison"].get("gaps"):
-                complete=False
-        verdict="DEFECT" if findings else "MATCH" if complete else ""
+        report=aggregate_evidence(reports,batch.reference_snapshot)
+        complete=report["complete"]; verdict=report["verdict"]; summary=report["summary"]
         state="completed" if complete else "failed" if all(i.state=="failed" for i in images) else "incomplete"
-        counts={}
-        for f in findings:
-            counts[f["name"]]=counts.get(f["name"],0)+1
-        summary=", ".join(f"{name} ({n})" for name,n in sorted(counts.items())) if findings else (
-            "No defects detected." if complete else "Provide clearer or additional photographs.")
-        report=dict(images=reports, findings=findings, complete=complete, verdict=verdict,
-                    summary=summary, reference_snapshot_sha256=hash_json(batch.reference_snapshot))
+        report["reference_snapshot_sha256"]=hash_json(batch.reference_snapshot)
         InspectionComparison.objects.update_or_create(batch=batch, defaults={"report":report,"sha256":hash_json(report)})
         batch.state=state; batch.verdict=verdict; batch.summary=summary
         batch.finished_at=timezone.now(); batch.claim_token=None; batch.lease_until=None
@@ -107,22 +94,14 @@ async def run_async(batch_id, token):
                         deadline=deadline,secrets=cfg.secrets())
                     adaptive.require_integrity()
                     evidence=adaptive.model_dump(mode="json")
-                    observed=display_perception(p,evidence)
-                    expected=display_perception(ref["metadata"],ref["verification"].get("adaptive",{}))
-                    report=compare_image(expected.model_dump(mode="json"),observed.model_dump(mode="json"),
-                                         ref["id"],str(image.id),evidence,
-                                         ref["verification"].get("spatial"),spatial.model_dump(mode="json"))
+                    report,observed=compare_evidence(ref,p,evidence,spatial.model_dump(mode="json"),str(image.id))
                     absence=None
                     if report["pending"]:
                         absence=await verify_absences(report,data,observed.model_dump(mode="json"),
                             ref["id"],ref["crop_sha256"],client,deadline)
                         apply_absences(report,absence,ref["id"],str(image.id))
-                    blocking={"INVALID_BOX","MISSING_BOX","MALFORMED_OBSERVATION","MISSING_FIELD",
-                              "INVALID_FIELD","RESPONSE_TRUNCATED","LIMIT_EXCEEDED",
-                              "AMBIGUOUS_DEVICE_BOUNDARY","IMPLAUSIBLE_ASSOCIATION","ROW_CONFLICT",
-                              "DUPLICATE_DETECTION","RESPONSE_PARSE_WARNING"}
-                    if any(i.code.value in blocking for i in p.issues):
-                        report["gaps"].append("Provide a clearer photograph.")
+                    report["diagnostics"]["targeted_verification"]=[
+                        {"kind":d.kind,"outcome":d.outcome} for d in absence.decisions] if absence else []
                     ev=dict(primary=p.model_dump(mode="json"),spatial=spatial.model_dump(mode="json"),
                             adaptive=evidence,absence=absence.model_dump(mode="json") if absence else None,
                             comparison=report)
@@ -183,9 +162,3 @@ def retry(batch_id):
         batch.save()
         InspectionComparison.objects.filter(batch=batch).delete()
     return batch
-
-
-
-
-
-

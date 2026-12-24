@@ -1,15 +1,12 @@
 """Conservative comparison of bound evidence. Geometry proposes correspondence only."""
-from types import SimpleNamespace
 import math
 from inspection_engine.v2_schemas import PerceptionV2
 from adaptive_verification.absence import (AbsenceConfig, AbsenceTarget, AbsencePlan, _roi,
                                             execute_absence_plan)
-from .alignment import DeviceGeom, estimate_alignment
-from .assignment import assign
-from .sequence import align_with_offset
+from .correspondence import correspondence, usable
+from .sequence import align_terminal_row
 from .text import compare, normalize
 from .inspection import hash_json
-from .perception import display_perception
 
 CODES = {
  "WRONG_DEVICE_TYPE":"Wrong Device Type", "WRONG_DEVICE_LABEL":"Wrong Device Label",
@@ -45,53 +42,6 @@ def inverse_box(box,sim):
     return [round(min(p[0] for p in points)),round(min(p[1] for p in points)),
             round(max(p[0] for p in points)),round(max(p[1] for p in points))]
 
-def geom(d):
-    return DeviceGeom(d.obs_id,d.device_type,tuple(d.device.box_px),label_text=d.device_id.text)
-
-def usable(d):
-    return d.device.box_valid and d.boundary=="clear" and d.visibility.status=="visible"
-
-def correspondence(ref, obs):
-    """Use alignment for multiple devices; ambiguous geometry remains unassigned."""
-    if not ref or not obs: return {}, None, False
-    cfg=SimpleNamespace(inlier_tolerance=.35,max_size_log_ratio=.5,max_rms_residual=.2,
-        min_inlier_fraction=.5,max_rotation_deg=30,min_scale=.05,max_scale=20,
-        tie_residual_margin=.04,ocr_tiebreak_min_votes=9999)
-    sim, quality=estimate_alignment([geom(d) for d in ref],[geom(d) for d in obs],cfg)
-    if not sim or not quality.reliable: return {}, sim, False
-    costs=[]
-    for r in ref:
-        rb=geom(r); x,y=sim.point(rb.cx,rb.cy); row=[]
-        for d in obs:
-            ob=geom(d)
-            pos=math.hypot(x-ob.cx,y-ob.cy)/max(1,sim.scale*rb.w)
-            size=abs(math.log(ob.w/(sim.scale*rb.w)))+abs(math.log(ob.h/(sim.scale*rb.h)))
-            row.append(pos+.35*size if pos<.5 and size<1 and usable(r) and usable(d) else None)
-        costs.append(row)
-    pairs={}
-    clear=[]; unresolved_rows=[]; used_columns=set()
-    for a,row in enumerate(costs):
-        candidates=sorted((c,b) for b,c in enumerate(row) if c is not None)
-        if not candidates: continue
-        c,b=candidates[0]
-        alternatives=[v for j,v in enumerate(row) if j!=b and v is not None]
-        alternatives += [r[b] for i,r in enumerate(costs) if i!=a and r[b] is not None]
-        if c<=.65 and (not alternatives or min(alternatives)-c>=.15):
-            clear.append((a,b)); used_columns.add(b)
-        else: unresolved_rows.append(a)
-    proposed=clear
-    remaining=[b for b in range(len(obs)) if b not in used_columns]
-    if unresolved_rows and remaining:
-        sub=[[costs[a][b] for b in remaining] for a in unresolved_rows]
-        proposed=clear+[(unresolved_rows[a],remaining[b]) for a,b in assign(sub,1)]
-    for a,b in proposed:
-        c=costs[a][b]
-        alternatives=[v for j,v in enumerate(costs[a]) if j!=b and v is not None]
-        alternatives += [row[b] for i,row in enumerate(costs) if i!=a and row[b] is not None]
-        if c <= .65 and (not alternatives or min(alternatives)-c >= .15):
-            pairs[ref[a].obs_id]=obs[b].obs_id
-    return pairs,sim,True
-
 class Registry:
     def __init__(self): self.items={}
     def add(self,code,identity,description,expected,observed,ref_id,image_id,device,obs=None,
@@ -105,16 +55,37 @@ class Registry:
             entry["support"].append(dict(image_id=image_id,box=observed_box))
         return entry
 
-def compare_image(reference, observed, ref_id, image_id, verification=None, reference_spatial=None, observed_spatial=None):
+def compare_image(reference, observed, ref_id, image_id, verification=None, reference_spatial=None, observed_spatial=None, reference_verification=None):
     r=PerceptionV2.model_validate(reference); o=PerceptionV2.model_validate(observed)
     rd=[d for d in r.devices if d.device.box_valid]; od=[d for d in o.devices if d.device.box_valid]
-    pairs,sim,reliable=correspondence(rd,od)
+    diagnostics={}
+    pairs,sim,reliable=correspondence(rd,od,diagnostics)
     byid={d.obs_id:d for d in od}
     reg=Registry(); rows=[]; pending=[]; gaps=[]
     w,h=o.image.original_width,o.image.original_height
+    required={}; lookup={}
+    for d in rd:
+        slots=[("Device Type",d.obs_id,d.device.box_px),("Device Label",d.device_id.obs_id,d.device_id.box_px)]
+        slots += [(side.title()+" Ferrule",v.obs_id,v.box_px) for side in ("upper","lower") for v in getattr(d,side)]
+        slots += [(side.title()+" terminals",side,None) for side in ("upper","lower")
+                  if getattr(d.rows,side)=="empty" and not getattr(d,side)]
+        required[d.obs_id]=[]
+        for kind,oid,box in slots:
+            key=d.obs_id+":"+kind+":"+oid
+            required[d.obs_id].append(key)
+            lookup[(d.obs_id,kind,tuple(box or ()))]=key
+    if r.partial_devices or r.unassigned or any(not d.device.box_valid or d.unassigned for d in r.devices):
+        required["unresolved_reference"]=["unresolved_reference"]
+    for d in rd:
+        for side in ("upper","lower"):
+            if getattr(d.rows,side) not in ("present","empty") or (getattr(d.rows,side)=="present" and not getattr(d,side)):
+                required[d.obs_id].append(d.obs_id+":"+side+":unknown")
     def row(device,label,expected,actual,result,eb=None,ob=None,code=None):
+        kind=("Device Type" if label=="Device" else "Upper Ferrule" if label.startswith("Upper Ferrule")
+              else "Lower Ferrule" if label.startswith("Lower Ferrule") else label)
+        slot=lookup.get((device,kind,tuple(eb or ())))
         rows.append(dict(device=device,observation=label,expected=expected,observed=actual,
-                         result=result,expected_box=eb,observed_box=ob,code=code))
+                         result=result,expected_box=eb,observed_box=ob,code=code,slot=slot))
     def finding(code,key,device,expected,actual,eb,ob,label,anchor=None):
         reg.add(code,key,CODES[code],expected,actual,ref_id,image_id,device,label,eb,ob,anchor)
     def absence(kind,key,device,expected,eb,projected,label):
@@ -123,28 +94,50 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                                 region=projected,label=label))
         else:
             gaps.append("Additional coverage or verification is required.")
-    def supported(obs,device,side,spatial):
-        if not obs.box_valid or obs.association!="provider_observed": return False
+    def supported(obs,device,side,spatial,adaptive):
+        if not obs.box_valid: return False
+        for decision in (adaptive or {}).get("decisions",[]):
+            f=decision.get("finding") or {}
+            if (decision["obs_id"]==obs.obs_id and f.get("connection_visible") and
+                f.get("parent_device_obs_id")==device and f.get("row")==side and
+                any(t["task"]=="association" and t["outcome"] in ("resolved","confirmed")
+                    and not t["review_required"] for t in decision.get("tasks",[]))):
+                return True
+        if obs.association!="provider_observed" or obs.parent_device_id!=device or obs.row!=side: return False
         if spatial is None: return True
-        association=next((a for a in spatial.get("associations",[]) if a["obs_id"]==obs.obs_id),None)
-        return bool(association and association["status"] in ("provider_supported","geometry_supported")
-                    and association["selected_parent_device_id"]==device and association["selected_row"]==side)
+        a=next((a for a in spatial.get("associations",[]) if a["obs_id"]==obs.obs_id),None)
+        if not a: return False
+        if a["status"] in ("provider_supported","geometry_supported"):
+            return a["selected_parent_device_id"]==device and a["selected_row"]==side
+        # A provider association can stand when geometry has insufficient evidence,
+        # provided it has a gate-passing candidate and no competing candidate.
+        if a["status"] in ("insufficient_evidence","unassigned"):
+            passed=sorted((c for c in a.get("candidates",[]) if c.get("passed_gates")),key=lambda c:c["cost"])
+            reasons=set(a.get("reasons",[]))
+            allowed={"AMBIGUOUS_DEVICE_BOUNDARY","OVERLAPPING_DEVICE_REGIONS"}
+            if reasons-allowed or not passed: return False
+            best=passed[0]
+            separated=len(passed)==1 or passed[1]["cost"]-best["cost"]>=.3
+            return separated and best["device_obs_id"]==device and best["row"]==side
+        return False
     # Establish terminal slots before comparing text, including across device sides.
     slots={}
+    unmatched_observed_blocker=bool(o.unassigned or any(d.unassigned for d in od))
     for d in rd:
         if d.obs_id not in pairs: continue
         x=byid[pairs[d.obs_id]]
         for side in ("upper","lower"):
-            er=[v for v in getattr(d,side) if supported(v,d.obs_id,side,reference_spatial)]
-            ob=[v for v in getattr(x,side) if supported(v,x.obs_id,side,observed_spatial)]
+            er=[v for v in getattr(d,side) if supported(v,d.obs_id,side,reference_spatial,reference_verification)]
+            ob=[v for v in getattr(x,side) if supported(v,x.obs_id,side,observed_spatial,verification)]
+            if len(ob)!=len(getattr(x,side)): unmatched_observed_blocker=True
             if len(er)!=len(getattr(d,side)) or len(ob)!=len(getattr(x,side)):
                 gaps.append("Ferrule association is incomplete.")
                 row(d.obs_id,side.title()+" association",None,None,"Incomplete")
             def u(v,body):
                 return ((v.box_px[0]+v.box_px[2])/2-body[0])/(body[2]-body[0])
             er.sort(key=lambda v:u(v,d.device.box_px)); ob.sort(key=lambda v:u(v,x.device.box_px))
-            aligned,_=align_with_offset([u(v,d.device.box_px) for v in er],[.09]*len(er),
-                [u(v,x.device.box_px) for v in ob],gate=1.5,max_offset=.04)
+            aligned,_=align_terminal_row([u(v,d.device.box_px) for v in er],
+                [u(v,x.device.box_px) for v in ob])
             slots[(d.obs_id,side)]=(er,ob,aligned)
     slot_values={}
     for (did,side),(er,ob,aligned) in slots.items():
@@ -229,7 +222,8 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                 label=side.title()+" Ferrule "+(f"{p.expected+1:02d}" if p.expected is not None else "Extra")
                 if a is None:
                     # Additional ferrule must be on a verified side with a complete expected row.
-                    if getattr(d.rows,side) in ("present","empty") and getattr(x.rows,side)=="present":
+                    if (getattr(d.rows,side) in ("present","empty") and getattr(x.rows,side)=="present"
+                        and len(ob)>len(er) and all(q.observed is not None for q in aligned if q.expected is not None)):
                         finding("EXTRA_FERRULE",[d.obs_id,side,b.obs_id],d.obs_id,None,b.text,None,b.box_px,label,
                                 project_box(b.box_px,x.device.box_px,d.device.box_px))
                         row(d.obs_id,label,None,b.text,"Extra Ferrule",None,b.box_px,"EXTRA_FERRULE")
@@ -284,7 +278,16 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
             gaps.append("Ferrule association is incomplete.")
             row(d.obs_id,"Ferrule association",None,None,"Incomplete")
         for side in ("upper","lower"):
-            if getattr(d.rows,side) not in ("present","empty") or getattr(x.rows,side) not in ("present","empty"):
+            expected_state=getattr(d.rows,side); observed_state=getattr(x.rows,side)
+            if expected_state=="empty" and not getattr(d,side):
+                if observed_state=="empty" and not getattr(x,side):
+                    row(d.obs_id,side.title()+" terminals","Empty","Empty","Match")
+                elif observed_state=="present" and getattr(x,side) and all(
+                        supported(v,x.obs_id,side,observed_spatial,verification) for v in getattr(x,side)):
+                    row(d.obs_id,side.title()+" terminals","Empty","Extra","Extra Ferrule",code="EXTRA_FERRULE")
+                else:
+                    row(d.obs_id,side.title()+" terminals","Empty",None,"Incomplete")
+            if expected_state not in ("present","empty") or observed_state not in ("present","empty"):
                 gaps.append("Provide a complete terminal view.")
                 row(d.obs_id,side.title()+" terminals",None,None,"Incomplete")
     matched=set(pairs.values())
@@ -303,11 +306,17 @@ def compare_image(reference, observed, ref_id, image_id, verification=None, refe
                 row(d.obs_id,"Device",None,d.device_type,"Extra Device",None,d.device.box_px,"EXTRA_DEVICE")
                 continue
         gaps.append("Device correspondence is incomplete.")
+        unmatched_observed_blocker=True
     if r.partial_devices or o.partial_devices or o.unassigned or r.unassigned:
         gaps.append("Provide complete device coverage.")
     if not rd: gaps.append("Reference coverage is unavailable.")
+    diagnostics.update(compared_ferrules=sum(r["observation"].startswith(("Upper Ferrule","Lower Ferrule"))
+                       and (r["result"]=="Match" or bool(r["code"])) for r in rows),
+                       unresolved_observations=sum(not r["code"] and r["result"]!="Match" for r in rows),
+                       coverage_gaps=list(dict.fromkeys(gaps)))
     return dict(rows=rows,findings=list(reg.items.values()),pending=pending,gaps=list(dict.fromkeys(gaps)),
-                correspondence=pairs,alignment_reliable=reliable)
+                correspondence=pairs,alignment_reliable=reliable,required_slots=required,diagnostics=diagnostics,
+                unmatched_observed_blocker=unmatched_observed_blocker)
 
 def _verified_unreadable(obs_id, verification):
     for d in (verification or {}).get("decisions",[]):
@@ -400,7 +409,7 @@ def reconcile_photographs(reports):
         for row in image["comparison"].get("rows",[]):
             if not row.get("expected_box") or (not row.get("code") and row["result"]!="Match"):
                 continue
-            key=(image["reference_id"],row["device"],row["observation"],tuple(row["expected_box"]))
+            key=(image["reference_id"],row.get("slot") or (row["device"],row["observation"],tuple(row["expected_box"])))
             value=(row.get("code") or "MATCH",normalize(row.get("observed")))
             readings.setdefault(key,[]).append((image["image_id"],value,row))
     disputed=set()
@@ -426,11 +435,3 @@ def reconcile_photographs(reports):
         comparison=image["comparison"]
         comparison["findings"]=[f for f in comparison.get("findings",[]) if f["id"] not in rejected]
     return reports
-
-
-
-
-
-
-
-
