@@ -66,7 +66,7 @@
     const replace=e.target.closest('[data-replace]'), remove=e.target.closest('[data-remove]');
     if (replace && prep) {
       prep.elements.replace.value=replace.dataset.replace; prep.elements.device_name.value=replace.dataset.name;
-      prep.elements.submission_key.value=crypto.randomUUID(); $('#cancel-replace').hidden=false;
+      prep.elements.submission_key.value=window.PanelSightNewId(); $('#cancel-replace').hidden=false;
       prep.scrollIntoView({block:'center'}); $('#image-input').click();
     }
     if (remove && confirm('Remove this prepared image?')) {
@@ -88,7 +88,7 @@
     }
   });
   $('#cancel-replace')?.addEventListener('click',() => {
-    prep.elements.replace.value=''; prep.elements.device_name.value=''; prep.elements.submission_key.value=crypto.randomUUID();
+    prep.elements.replace.value=''; prep.elements.device_name.value=''; prep.elements.submission_key.value=window.PanelSightNewId();
     window.PanelSightCrop?.clear();
     $('#cancel-replace').hidden=true;
   });

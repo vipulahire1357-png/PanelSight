@@ -30,14 +30,14 @@
     await post(f.action,new FormData(f)); location.reload();
   }));
   $('#cancel-replace')?.addEventListener('click',()=>{
-    prep.elements.replace.value=''; prep.elements.submission_key.value=crypto.randomUUID();
+    prep.elements.replace.value=''; prep.elements.submission_key.value=window.PanelSightNewId();
     $('#cancel-replace').hidden=true; window.PanelSightCrop?.clear();
   });
   document.addEventListener('click',async e=>{
     const rep=e.target.closest('[data-replace]'), rem=e.target.closest('[data-remove]');
     if (rep && prep) {
       prep.elements.replace.value=rep.dataset.replace; prep.elements.reference.value=rep.dataset.reference;
-      prep.elements.submission_key.value=crypto.randomUUID(); $('#cancel-replace').hidden=false; $('#image-input').click();
+      prep.elements.submission_key.value=window.PanelSightNewId(); $('#cancel-replace').hidden=false; $('#image-input').click();
     }
     if (rem && confirm('Remove this prepared image?')) {
       rem.disabled=true; try { await post(rem.dataset.remove); location.reload(); }

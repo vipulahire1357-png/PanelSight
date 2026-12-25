@@ -15,7 +15,11 @@ Copy-Item .env.example .env
 .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000
 ```
 
-Open http://127.0.0.1:8000/. The page opens directly. This is a trusted local prototype without authentication or authorization. Keep it on loopback. Do not expose it to untrusted networks or deploy it publicly.
+Open http://127.0.0.1:8000/. The page opens directly. This prototype has no authentication or authorization. Keep it on loopback unless you explicitly intend to share it on a trusted LAN.
+
+## Start on a trusted LAN
+
+Double-click `Start PanelSight LAN.bat` after the existing Python environment and database have been set up. Open a displayed LAN URL on the tablet. The launcher does not install packages, migrate the database or change `.env`. See [LAN deployment](docs/lan-deployment.md) for requirements, validation and limitations.
 
 ## ABBY configuration
 

@@ -23,7 +23,7 @@ def local_secret():
         return value
 
 SECRET_KEY = local_secret()
-DEBUG = True
+DEBUG = os.environ.get("PANEL_LAN_MODE") != "1"
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("PANEL_ALLOWED_HOSTS", "localhost,127.0.0.1,[::1],testserver").split(",") if h.strip()]
 INSTALLED_APPS = ["django.contrib.staticfiles", "webapp"]
 MIDDLEWARE = [

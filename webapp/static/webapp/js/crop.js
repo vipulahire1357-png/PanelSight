@@ -1,5 +1,14 @@
 (() => {
   'use strict';
+  // randomUUID requires a secure context. getRandomValues also works on HTTP LANs.
+  window.PanelSightNewId = () => {
+    if (crypto.randomUUID) return crypto.randomUUID();
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    const hex = [...bytes].map(b => b.toString(16).padStart(2, '0')).join('');
+    return [hex.slice(0,8),hex.slice(8,12),hex.slice(12,16),hex.slice(16,20),hex.slice(20)].join('-');
+  };
   const $ = s => document.querySelector(s);
   const input = $('#image-input'), canvas = $('#crop-canvas'), area = $('#crop-area');
   if (!input || !canvas) return;
@@ -125,7 +134,28 @@
     else if (video.srcObject?.getVideoTracks?.()[0]?.getSettings?.().deviceId) cameraSelect.value = video.srcObject.getVideoTracks()[0].getSettings().deviceId;
   };
   $('#open-camera')?.addEventListener('click', async () => {
-    if (!navigator.mediaDevices?.getUserMedia) return showNotice('Camera requires a supported browser on localhost or HTTPS.', true);
+    if (!navigator.mediaDevices?.getUserMedia) {
+      // HTTP LAN pages cannot use getUserMedia. Let the device's file picker
+      // offer its native camera, then use the existing crop and upload flow.
+      const cameraInput = document.createElement('input');
+      cameraInput.type = 'file'; cameraInput.accept = 'image/*'; cameraInput.capture = 'environment';
+      cameraInput.hidden = true; document.body.append(cameraInput);
+      cameraInput.addEventListener('change', () => {
+        const file = cameraInput.files[0];
+        if (file) {
+          try {
+            const transfer = new DataTransfer(); transfer.items.add(file); input.files = transfer.files;
+            setImage(file);
+          } catch {
+            showNotice('Could not attach the photo. Use Upload Image to select it instead.', true);
+          }
+        }
+        cameraInput.remove();
+      }, {once:true});
+      cameraInput.addEventListener('cancel', () => cameraInput.remove(), {once:true});
+      cameraInput.click();
+      return;
+    }
     cameraDialog.showModal(); $('#capture-photo').hidden = false; $('#use-photo').hidden = true; $('#retake-photo').hidden = true; captureCanvas.hidden = true; video.hidden = false;
     try { await openStream(); } catch (err) { releaseCamera(); cameraMessage(err.name === 'NotAllowedError' ? 'Camera permission denied. Allow camera access and try again.' : `Camera unavailable: ${err.message}`); }
   });
