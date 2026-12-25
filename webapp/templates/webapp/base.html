@@ -3,6 +3,8 @@
 <meta name="csrf-token" content="{{ csrf_token }}"><title>{% block title %}Inspection Setup{% endblock %} | ABB PanelSight</title>
 <link rel="stylesheet" href="{% static 'webapp/css/app.css' %}">
 <link rel="stylesheet" href="{% static 'webapp/css/inspection.css' %}">
+<script defer src="{% static 'webapp/js/interaction.js' %}"></script>
+<script defer src="{% static 'webapp/js/workspace.js' %}"></script>
 <script defer src="{% static 'webapp/js/crop.js' %}"></script>
 {% block page_scripts %}<script defer src="{% static 'webapp/js/setup.js' %}"></script>{% endblock %}
 <script defer src="{% static 'webapp/js/viewer.js' %}"></script></head>

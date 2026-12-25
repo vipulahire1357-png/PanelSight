@@ -10,8 +10,8 @@ from unittest import skipUnless
 
 from django.test import SimpleTestCase
 
-BROWSERS = (Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
-            Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+BROWSERS = (Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"),
+            Path(r"C:\Program Files\Google\Chrome\Application\chrome.exe"),
             Path("/usr/bin/chromium"), Path("/usr/bin/google-chrome"))
 BROWSER = next((p for p in BROWSERS if p.exists()), None)
 
@@ -24,6 +24,7 @@ class BrowserFormTests(SimpleTestCase):
             folder = Path(temp)
             shutil.copy(root / "webapp/tests/browser/setup_forms.html", folder / "index.html")
             shutil.copy(root / "webapp/static/webapp/js/setup.js", folder / "setup.js")
+            shutil.copy(root / "webapp/static/webapp/js/interaction.js", folder / "interaction.js")
             class Handler(http.server.SimpleHTTPRequestHandler):
                 def log_message(self, *args):
                     pass

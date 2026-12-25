@@ -14,120 +14,169 @@
   if (!input || !canvas) return;
   const cropValue = $('#crop-value'), size = $('#crop-size'), ctx = canvas.getContext('2d');
   const showNotice = (...args) => window.panelNotice?.(...args);
-  let image = null, url = null, rect = null, drag = null, edited = false;
   const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+  let image = null, url = null, rect = null, drag = null, workspace = null, overlay = null;
+  let generation = 0;
   const handles = r => [
     ['nw',r.x,r.y], ['n',r.x+r.w/2,r.y], ['ne',r.x+r.w,r.y],
     ['e',r.x+r.w,r.y+r.h/2], ['se',r.x+r.w,r.y+r.h],
     ['s',r.x+r.w/2,r.y+r.h], ['sw',r.x,r.y+r.h], ['w',r.x,r.y+r.h/2]
   ];
-  const paint = () => {
-    if (!image || !rect) return;
-    const b = canvas.getBoundingClientRect();
-    if (!b.width || !b.height) return;
-    const sx = canvas.width / image.naturalWidth, sy = canvas.height / image.naturalHeight;
-    ctx.clearRect(0,0,canvas.width,canvas.height); ctx.drawImage(image,0,0,canvas.width,canvas.height);
-    const x=rect.x*sx, y=rect.y*sy, w=rect.w*sx, h=rect.h*sy;
-    ctx.fillStyle='rgba(0,0,0,.35)'; ctx.fillRect(0,0,canvas.width,canvas.height);
-    ctx.drawImage(image,rect.x,rect.y,rect.w,rect.h,x,y,w,h);
-    ctx.save(); ctx.scale(canvas.width/b.width,canvas.height/b.height);
-    const dx=rect.x*b.width/image.naturalWidth, dy=rect.y*b.height/image.naturalHeight;
-    const dw=rect.w*b.width/image.naturalWidth, dh=rect.h*b.height/image.naturalHeight;
-    ctx.strokeStyle='#e60000'; ctx.fillStyle='#e60000'; ctx.lineWidth=1;
-    ctx.strokeRect(dx,dy,dw,dh);
-    ctx.beginPath(); ctx.moveTo(dx+dw/2-5,dy+dh/2); ctx.lineTo(dx+dw/2+5,dy+dh/2);
-    ctx.moveTo(dx+dw/2,dy+dh/2-5); ctx.lineTo(dx+dw/2,dy+dh/2+5); ctx.stroke();
-    for (const [,hx,hy] of handles(rect)) {
-      ctx.beginPath(); ctx.arc(hx*b.width/image.naturalWidth,hy*b.height/image.naturalHeight,3,0,Math.PI*2); ctx.fill();
+  const svg = tag => document.createElementNS('http://www.w3.org/2000/svg',tag);
+  const attr = (el, values) => { for (const [k,v] of Object.entries(values)) el.setAttribute(k,v); };
+  function paint() {
+    if (!rect || !overlay || !workspace?.scale) return;
+    const w=image.naturalWidth, h=image.naturalHeight, r=rect, scale=workspace.scale;
+    overlay.replaceChildren();
+    attr(overlay,{viewBox:'0 0 '+w+' '+h});
+    const shade=svg('path');
+    attr(shade,{d:'M0 0H'+w+'V'+h+'H0Z M'+r.x+' '+r.y+'h'+r.w+'v'+r.h+'h-'+r.w+'Z',
+      fill:'#000', 'fill-opacity':'.32', 'fill-rule':'evenodd'});
+    const border=svg('rect');
+    attr(border,{x:r.x,y:r.y,width:r.w,height:r.h,fill:'none',stroke:'#e60000',
+      'stroke-width':1,'vector-effect':'non-scaling-stroke'});
+    overlay.append(shade,border);
+    for (const [,x,y] of handles(r)) {
+      const dot=svg('circle');
+      attr(dot,{cx:x,cy:y,r:3.5/scale,fill:'#e60000',stroke:'white',
+        'stroke-width':1,'vector-effect':'non-scaling-stroke'});
+      overlay.append(dot);
     }
-    ctx.restore();
-    const x0=Math.round(rect.x), y0=Math.round(rect.y);
-    const width=Math.min(image.naturalWidth-x0,Math.round(rect.x+rect.w)-x0);
-    const height=Math.min(image.naturalHeight-y0,Math.round(rect.y+rect.h)-y0);
-    cropValue.value=JSON.stringify({x:x0,y:y0,width,height});
+  }
+  function saveRect() {
+    if (!rect) return;
+    const x=Math.round(rect.x), y=Math.round(rect.y);
+    const width=Math.round(rect.x+rect.w)-x, height=Math.round(rect.y+rect.h)-y;
+    cropValue.value=JSON.stringify({x,y,width,height});
     size.textContent=width+' × '+height+' px';
-  };
-  const reset = () => {
+    paint();
+  }
+  function reset() {
     if (!image) return;
-    rect={x:0,y:0,w:image.naturalWidth,h:image.naturalHeight}; edited=false; paint();
-  };
-  const setImage = file => {
-    if (!file) return;
-    if (url) URL.revokeObjectURL(url);
-    url=URL.createObjectURL(file); image=new Image(); const current=image;
-    image.onload=() => {
-      if (current !== image) return;
-      const scale=Math.min(1,1800/Math.max(image.naturalWidth,image.naturalHeight));
-      canvas.width=Math.round(image.naturalWidth*scale); canvas.height=Math.round(image.naturalHeight*scale);
-      area.hidden=false; $('#file-name').textContent=file.name; reset();
+    rect={x:0,y:0,w:image.naturalWidth,h:image.naturalHeight}; saveRect();
+  }
+  function initWorkspace() {
+    if (workspace) return;
+    workspace=window.PanelSightWorkspace.create(canvas,{crop:true,onLayout:paint});
+    overlay=svg('svg'); overlay.classList.add('crop-overlay');
+    overlay.setAttribute('preserveAspectRatio','none');
+    overlay.setAttribute('aria-hidden','true'); workspace.layer.append(overlay);
+    workspace.viewport.addEventListener('pointerdown',e=>{
+      if (!rect || workspace.panning || e.button!==0 || drag) return;
+      const p=workspace.point(e), r=rect, scale=workspace.scale;
+      const hit=handles(r).map(([mode,x,y])=>({mode,d:Math.hypot(p.x-x,p.y-y)*scale}))
+        .filter(v=>v.d<=22).sort((a,b)=>a.d-b.d)[0];
+      const inside=p.x>=r.x && p.y>=r.y && p.x<=r.x+r.w && p.y<=r.y+r.h;
+      drag={id:e.pointerId,p,original:{...r},mode:hit?.mode || (inside?'move':'new')};
+      workspace.viewport.setPointerCapture(e.pointerId); e.preventDefault();
+    });
+    workspace.viewport.addEventListener('pointermove',e=>{
+      if (!drag || drag.id!==e.pointerId || !image) return;
+      const p=workspace.point(e), {original:r,mode,p:start}=drag;
+      const w=image.naturalWidth,h=image.naturalHeight;
+      if (mode==='move') {
+        rect={...r,x:clamp(r.x+p.x-start.x,0,w-r.w),y:clamp(r.y+p.y-start.y,0,h-r.h)};
+      } else if (mode==='new') {
+        if (Math.abs(p.x-start.x)<32 || Math.abs(p.y-start.y)<32) return;
+        rect={x:Math.min(p.x,start.x),y:Math.min(p.y,start.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};
+      } else {
+        let l=r.x,t=r.y,right=r.x+r.w,bottom=r.y+r.h;
+        if (mode.includes('w')) l=clamp(p.x,0,right-32);
+        if (mode.includes('e')) right=clamp(p.x,l+32,w);
+        if (mode.includes('n')) t=clamp(p.y,0,bottom-32);
+        if (mode.includes('s')) bottom=clamp(p.y,t+32,h);
+        rect={x:l,y:t,w:right-l,h:bottom-t};
+      }
+      saveRect();
+    });
+    const end=e=>{
+      if (drag?.id!==e.pointerId) return;
+      if (e.type==='pointercancel') rect=drag.original;
+      drag=null; saveRect();
     };
-    image.onerror=() => { area.hidden=true; cropValue.value=''; showNotice('This image could not be previewed.',true); };
-    image.src=url;
-  };
-  input.addEventListener('change', () => setImage(input.files[0]));
-  $('#reset-crop').addEventListener('click', reset);
-  const pos = e => {
-    const b=canvas.getBoundingClientRect();
-    return {x:clamp((e.clientX-b.left)*image.naturalWidth/b.width,0,image.naturalWidth),
-            y:clamp((e.clientY-b.top)*image.naturalHeight/b.height,0,image.naturalHeight)};
-  };
-  const hit = p => {
-    const b=canvas.getBoundingClientRect();
-    return handles(rect).find(([,x,y]) => Math.hypot((p.x-x)*b.width/image.naturalWidth,
-      (p.y-y)*b.height/image.naturalHeight)<=14)?.[0];
-  };
-  const inside = p => p.x>=rect.x && p.y>=rect.y && p.x<=rect.x+rect.w && p.y<=rect.y+rect.h;
-  canvas.addEventListener('pointerdown', e => {
-    if (!rect) return;
-    e.preventDefault(); const p=pos(e), mode=hit(p) || (edited && inside(p) ? 'move' : 'new');
-    drag={p,mode,original:{...rect}}; canvas.setPointerCapture(e.pointerId);
-    if (mode==='new') rect={x:p.x,y:p.y,w:0,h:0};
-  });
-  canvas.addEventListener('pointermove', e => {
-    if (!rect) return;
-    const p=pos(e);
-    if (!drag) { const h=hit(p); canvas.style.cursor=h ? h+'-resize' : edited && inside(p) ? 'move' : 'crosshair'; return; }
-    const {mode,original:r,p:start}=drag, iw=image.naturalWidth, ih=image.naturalHeight;
-    if (mode==='new') rect={x:Math.min(p.x,start.x),y:Math.min(p.y,start.y),w:Math.abs(p.x-start.x),h:Math.abs(p.y-start.y)};
-    else if (mode==='move') rect={...r,x:clamp(r.x+p.x-start.x,0,iw-r.w),y:clamp(r.y+p.y-start.y,0,ih-r.h)};
-    else {
-      let l=r.x,t=r.y,right=r.x+r.w,bottom=r.y+r.h;
-      if (mode.includes('w')) l=clamp(p.x,0,right-32);
-      if (mode.includes('e')) right=clamp(p.x,l+32,iw);
-      if (mode.includes('n')) t=clamp(p.y,0,bottom-32);
-      if (mode.includes('s')) bottom=clamp(p.y,t+32,ih);
-      rect={x:l,y:t,w:right-l,h:bottom-t};
-    }
-    if (rect.w>0 && rect.h>0) paint();
-  });
-  const finish = () => {
-    if (!drag) return;
-    if (rect.w<32 || rect.h<32) rect=drag.original;
-    else edited=true;
-    drag=null; paint();
-  };
-  canvas.addEventListener('pointerup',finish); canvas.addEventListener('pointercancel',finish);
-  window.addEventListener('resize',paint);
-  const clear = () => {
+    workspace.viewport.addEventListener('pointerup',end);
+    workspace.viewport.addEventListener('pointercancel',end);
+    workspace.viewport.addEventListener('lostpointercapture',end);
+    workspace.viewport.tabIndex=0;
+    workspace.viewport.setAttribute('aria-label','Crop image. Arrow keys move selection. Shift and arrow keys resize.');
+    workspace.viewport.addEventListener('keydown',e=>{
+      if (!rect || !['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)) return;
+      e.preventDefault();
+      const dx=e.key==='ArrowLeft'?-1:e.key==='ArrowRight'?1:0;
+      const dy=e.key==='ArrowUp'?-1:e.key==='ArrowDown'?1:0;
+      const step=e.altKey?10:1, w=image.naturalWidth, h=image.naturalHeight;
+      if (e.shiftKey) {
+        rect.w=clamp(rect.w+dx*step,32,w-rect.x);
+        rect.h=clamp(rect.h+dy*step,32,h-rect.y);
+      } else {
+        rect.x=clamp(rect.x+dx*step,0,w-rect.w);
+        rect.y=clamp(rect.y+dy*step,0,h-rect.h);
+      }
+      saveRect();
+    });
+  }
+  function clear() {
+    generation++;
     if (url) URL.revokeObjectURL(url);
     url=null; image=null; rect=null; drag=null; input.value=''; cropValue.value='';
     area.hidden=true; $('#file-name').textContent='';
-  };
+  }
+  function setImage(file) {
+    if (!file) return;
+    window.PanelSightInteraction?.mark(input.form);
+    const current=++generation;
+    if (url) URL.revokeObjectURL(url);
+    url=URL.createObjectURL(file);
+    image=new Image(); const candidate=image;
+    cropValue.value=''; rect=null; area.hidden=true;
+    candidate.onload=()=>{
+      if (current!==generation) return;
+      if (candidate.naturalWidth<32 || candidate.naturalHeight<32) {
+        clear(); return showNotice('Image must be at least 32 × 32 pixels.',true);
+      }
+      const factor=Math.min(1,2048/Math.max(candidate.naturalWidth,candidate.naturalHeight));
+      canvas.width=Math.max(1,Math.round(candidate.naturalWidth*factor));
+      canvas.height=Math.max(1,Math.round(candidate.naturalHeight*factor));
+      ctx.drawImage(candidate,0,0,canvas.width,canvas.height);
+      area.hidden=false; $('#file-name').textContent=file.name;
+      initWorkspace(); workspace.setSize(candidate.naturalWidth,candidate.naturalHeight);
+      workspace.fit(); reset();
+      if (url) { URL.revokeObjectURL(url); url=null; }
+    };
+    candidate.onerror=()=>{
+      if (current!==generation) return;
+      clear(); showNotice('This image could not be previewed. Choose a supported image.',true);
+    };
+    candidate.src=url;
+  }
+  input.addEventListener('change',()=>setImage(input.files[0]));
+  $('#reset-crop').addEventListener('click',reset);
   window.PanelSightCrop={setImage,clear};
-
   const cameraDialog = $('#camera-dialog'), video = $('#camera-video'), captureCanvas = $('#capture-canvas'), cameraError = $('#camera-error'), cameraSelect = $('#camera-select');
-  let stream = null, capturedBlob = null, cameraDevices = [];
-  const releaseCamera = () => { if (stream) stream.getTracks().forEach(track => track.stop()); stream = null; if (video) video.srcObject = null; };
+  let stream = null, capturedBlob = null, cameraDevices = [], cameraGeneration = 0, captureGeneration = 0;
+  const releaseCamera = () => {
+    cameraGeneration++; captureGeneration++; capturedBlob=null;
+    if (stream) stream.getTracks().forEach(track => track.stop());
+    stream = null; if (video) video.srcObject = null;
+  };
   const cameraMessage = message => { cameraError.textContent = message; cameraError.style.display = message ? 'block' : 'none'; };
   const openStream = async deviceId => {
     releaseCamera(); cameraMessage('');
+    const generation=cameraGeneration;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Camera capture needs a supported browser and a secure context (localhost or HTTPS).');
     const constraints = {video: deviceId ? {deviceId: {exact: deviceId}} : {facingMode: {ideal: 'environment'}}, audio: false};
-    stream = await navigator.mediaDevices.getUserMedia(constraints);
-    if (!cameraDialog.open) { releaseCamera(); return; }
+    let next;
+    try { next=await navigator.mediaDevices.getUserMedia(constraints); }
+    catch (err) { if (generation!==cameraGeneration) return; throw err; }
+    if (generation!==cameraGeneration || !cameraDialog.open) {
+      next.getTracks().forEach(track=>track.stop()); return;
+    }
+    stream=next;
     video.srcObject = stream;
     await video.play();
-    cameraDevices = await navigator.mediaDevices.enumerateDevices();
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    if (generation!==cameraGeneration || !cameraDialog.open) return;
+    cameraDevices=devices;
     const cameras = cameraDevices.filter(device => device.kind === 'videoinput');
     cameraSelect.replaceChildren(...cameras.map((camera, index) => { const option = document.createElement('option'); option.value = camera.deviceId; option.textContent = camera.label || `Camera ${index + 1}`; return option; }));
     if (deviceId) cameraSelect.value = deviceId;
@@ -164,20 +213,24 @@
     if (!video.videoWidth) { releaseCamera(); return cameraMessage('Camera preview is not ready. Reopen the camera and try again.'); }
     captureCanvas.width = video.videoWidth; captureCanvas.height = video.videoHeight;
     captureCanvas.getContext('2d').drawImage(video, 0, 0); capturedBlob = null;
-    captureCanvas.toBlob(blob => { capturedBlob = blob; }, 'image/jpeg', .94);
+    const generation=++captureGeneration;
+    captureCanvas.toBlob(blob => { if (generation===captureGeneration) capturedBlob = blob; }, 'image/jpeg', .94);
     video.hidden = true; captureCanvas.hidden = false; $('#capture-photo').hidden = true; $('#retake-photo').hidden = false; $('#use-photo').hidden = false;
   });
-  $('#retake-photo')?.addEventListener('click', async () => { captureCanvas.hidden = true; video.hidden = false; $('#capture-photo').hidden = false; $('#retake-photo').hidden = true; $('#use-photo').hidden = true; try { if (!stream) await openStream(cameraSelect.value); } catch (err) { releaseCamera(); cameraMessage(`Camera unavailable: ${err.message}`); } });
+  $('#retake-photo')?.addEventListener('click', async () => { captureGeneration++; capturedBlob=null; captureCanvas.hidden = true; video.hidden = false; $('#capture-photo').hidden = false; $('#retake-photo').hidden = true; $('#use-photo').hidden = true; try { if (!stream) await openStream(cameraSelect.value); } catch (err) { releaseCamera(); cameraMessage(`Camera unavailable: ${err.message}`); } });
   $('#use-photo')?.addEventListener('click', async () => {
     if (!capturedBlob) return cameraMessage('Preparing captured image. Try again in a moment.');
     const file = new File([capturedBlob], `camera-${Date.now()}.jpg`, {type: 'image/jpeg'});
-    const transfer = new DataTransfer(); transfer.items.add(file); input.files = transfer.files;
-    releaseCamera(); cameraDialog.close(); setImage(file);
+    try {
+      const transfer = new DataTransfer(); transfer.items.add(file); input.files = transfer.files;
+      releaseCamera(); cameraDialog.close(); setImage(file);
+    } catch { cameraMessage('Could not attach the photo. Use Upload Image instead.'); }
   });
   $('#close-camera')?.addEventListener('click', () => { releaseCamera(); cameraDialog.close(); });
   cameraDialog?.addEventListener('close', releaseCamera);
   cameraDialog?.addEventListener('cancel', releaseCamera);
   window.addEventListener('pagehide', releaseCamera);
+  window.addEventListener('pagehide',()=>{generation++; if (url) URL.revokeObjectURL(url);});
 
 
 })();

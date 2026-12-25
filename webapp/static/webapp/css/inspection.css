@@ -41,3 +41,57 @@
 .evidence-mark.chosen { border:3px solid #ffb000; background:#ffb00025; }
 tr.selected { outline:2px solid #e60000; outline-offset:-2px; }
 @media(max-width:600px) { .comparison-view { grid-template-columns:1fr; } }
+/* Image workspaces share a bounded viewport. The image layer retains its aspect ratio. */
+.image-workspace{min-width:0;width:100%;position:relative}
+.workspace-tools{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}
+.workspace-tools button,.comparison-expand{min-height:40px;padding:7px 12px}
+.workspace-tools button[aria-pressed=true]{background:#31414e;color:white}
+.workspace-viewport{position:relative;overflow:hidden;width:100%;height:clamp(180px,48vh,540px);background:#e8edf1;border:1px solid var(--border);border-radius:5px;touch-action:none;isolation:isolate}
+.workspace-layer{position:absolute;overflow:hidden}
+.workspace-layer>.workspace-content{position:absolute;inset:0;width:100%;height:100%;max-width:none;margin:0}
+.workspace-layer .view-image img,.workspace-layer canvas{display:block;width:100%;height:100%;max-width:none;object-fit:fill}
+.workspace-layer .view-image{line-height:0}
+.workspace-viewport.pan-mode,.image-workspace:not([data-zoom="1"]) .workspace-viewport{cursor:grab}
+.workspace-viewport.pan-mode:active,.image-workspace:not([data-zoom="1"]) .workspace-viewport:active{cursor:grabbing}
+.crop-overlay{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+#crop-area .workspace-viewport{cursor:crosshair}
+#crop-area .workspace-viewport.pan-mode{cursor:grab}
+#crop-area .image-workspace:not([data-zoom="1"]) .workspace-viewport:not(.pan-mode){cursor:crosshair}
+#prepare-form>.actions:last-child,#inspection-prepare>.actions:last-child{position:sticky;bottom:0;background:white;border-top:1px solid var(--border);padding:8px 0;z-index:2}
+#crop-area .canvas-wrap,.viewer .view-scroll{overflow:hidden;background:transparent;border:0}
+.workspace-dialog{width:calc(100vw - 20px);height:calc(100vh - 20px);height:calc(100dvh - 20px);max-width:none;max-height:none;position:fixed;inset:0;margin:auto;padding:10px;background:white;color:#202b35;border:1px solid var(--border);border-radius:8px;overflow:auto}
+.workspace-dialog::backdrop{background:#17232dbb}
+.workspace-dialog-head{display:flex;justify-content:flex-end;margin-bottom:4px}
+.workspace-dialog-body{min-height:0}
+.workspace-dialog .workspace-viewport{height:clamp(180px,calc(100vh - 150px),1200px);height:clamp(180px,calc(100dvh - 150px),1200px)}
+.workspace-message{display:block;color:#8a2222;font-size:14px;margin:5px 0}
+.comparison-view{display:block;padding:8px}
+.comparison-images{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+.comparison-images>div{min-width:0}
+.comparison-images .workspace-viewport{height:clamp(170px,36vh,420px)}
+.workspace-dialog .comparison-images .workspace-viewport{height:clamp(180px,calc(100dvh - 180px),1200px)}
+.comparison-table{margin-top:10px;overflow-x:auto}
+.comparison-expand{margin:4px 0 8px}
+.thumbnail-preview{padding:0;border:1px solid var(--border);background:#edf1f4;overflow:hidden;flex:none}
+.thumbnail-preview img{display:block;object-fit:contain}
+.result-record{background:white;color:#263746;border-color:var(--result-border)}
+.result-record>summary{color:#263746;padding:4px 0}
+.result-status{background:var(--result-bg);color:var(--result-text)}
+.comparison-table tr td{background:white;color:#263746;border-bottom:1px solid var(--border)}
+.comparison-table tr td:first-child{border-left:3px solid var(--result-border)}
+.comparison-table tr.defect td:first-child{border-left-color:#c62828}
+.comparison-table tr.selected td{background:#fff4df}
+button.observation.selected{outline:2px solid #b66a00;outline-offset:1px;color:#704000}
+button:focus-visible,a:focus-visible,summary:focus-visible,.button:focus-within{outline:2px solid #337ab7;outline-offset:2px}
+input,select,textarea,button{max-width:100%}
+main,.card,.fields>*{min-width:0}
+#notice:not(.error){background:#eef7f0;border-color:#b7d8bd;color:#235733}
+#notice.error{background:#fff0f0;border-color:#e5b0b0;color:#a30000}
+.field-error{display:block;color:#a30000;font-size:13px;font-weight:500;margin-top:4px}
+button[aria-busy=true]{cursor:wait}
+@media(max-width:760px){
+  .comparison-images{grid-template-columns:1fr}
+  .workspace-dialog .comparison-images .workspace-viewport{height:clamp(140px,calc(50dvh - 115px),500px)}
+  .workspace-tools button{min-height:44px}
+}
+@media(pointer:coarse){button,.button,summary{min-height:44px}.workspace-tools button{min-height:44px}}

@@ -39,10 +39,4 @@
 {% empty %}<p class="muted">No submitted inspections for this project.</p>{% endfor %}
 {% else %}<p class="muted">Select a project to view its submitted inspections.</p>{% endif %}
 </section>
-<script>
-document.querySelector('.export-form')?.addEventListener('submit', function() {
-  this.querySelector('button').disabled = true;
-  this.querySelector('.export-message').textContent = 'Generating project ZIP… Reload history to download again.';
-});
-</script>
 {% endblock %}

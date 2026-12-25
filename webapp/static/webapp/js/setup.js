@@ -1,122 +1,100 @@
 (() => {
   'use strict';
-  const $ = s => document.querySelector(s), $$ = s => [...document.querySelectorAll(s)];
-  const notice=$('#notice');
-  window.panelNotice=(message,error=false) => {
-    notice.textContent=message; notice.hidden=false; notice.classList.toggle('error',error);
-    notice.scrollIntoView({block:'nearest'});
-  };
-  const post=async (url,body=new FormData(),method='POST') => {
-    if (method==='GET') {
-      const target=new URL(url,location.href);
-      for (const [key,value] of body) target.searchParams.append(key,value);
-      url=target; body=undefined;
-    }
-    const response=await fetch(url,{method,body,headers:{'X-CSRFToken':$('meta[name="csrf-token"]').content}});
-    let data;
-    try { data=await response.json(); } catch { throw new Error('Request failed. Reload and try again.'); }
-    if (!response.ok || !data.ok) throw new Error(data.error || 'Request failed.');
-    return data;
-  };
-  const navigate=values => {
+  const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+  const ui=window.PanelSightInteraction;
+  const navigate=(values, message, form)=>{
     const url=new URL(location.href);
-    for (const [k,v] of Object.entries(values)) { if (v) url.searchParams.set(k,v); else url.searchParams.delete(k); }
-    location.assign(url);
+    for (const [k,v] of Object.entries(values)) {
+      if (v) url.searchParams.set(k,v); else url.searchParams.delete(k);
+    }
+    return ui.go(url,message,form);
   };
-  const submitting=new WeakSet();
-  const submit=async (event,work,form=event.currentTarget) => {
-    if (!(form instanceof HTMLFormElement)) return;
-    event.preventDefault();
-    if (submitting.has(form)) return;
-    const button=event.submitter || form.querySelector('[type="submit"]');
-    const body=event.submitter ? new FormData(form,event.submitter) : new FormData(form);
-    const action=event.submitter?.hasAttribute('formaction') ? event.submitter.formAction : form.action;
-    const method=(event.submitter?.hasAttribute('formmethod') ? event.submitter.formMethod : form.method || 'post').toUpperCase();
-    const wasDisabled=button?.disabled;
-    submitting.add(form); if (button) button.disabled=true;
-    try { await work(form,()=>post(action,body,method)); }
-    catch (e) { window.panelNotice(e.message,true); }
-    finally { submitting.delete(form); if (button) button.disabled=wasDisabled; }
+  const submit=(form,success)=>{
+    form?.addEventListener('submit',e=>{
+      e.preventDefault();
+      if (form.id==='prepare-form' && (!form.elements.image.files.length || !form.elements.crop.value)) {
+        ui.notice('Choose an image and select its crop.',true); return;
+      }
+      const body=e.submitter ? new FormData(form,e.submitter) : new FormData(form);
+      const action=e.submitter?.hasAttribute('formaction')?e.submitter.formAction:form.action;
+      const method=(form.method||'post').toUpperCase();
+      ui.run(form,async()=>success(await ui.request(action,body,method),form),e.submitter || form.querySelector('[type=submit]'));
+    });
   };
-  document.querySelectorAll('.reference-choice').forEach(f=>f.addEventListener('submit',e=>submit(e,async (form,send)=>{
-    await send(); location.reload();
-  })));
-  $('#project-form')?.addEventListener('submit',e => submit(e,async (f,send) => {
-    const result=await send(); navigate({vertical:'',filter:'',project:result.id});
-  }));
-  $('#vertical-form')?.addEventListener('submit',e => submit(e,async (f,send) => {
-    const result=await send(); navigate({vertical:result.id,filter:f.elements.project.value});
-  }));
-  $('#archive')?.addEventListener('click',async e => {
-    const id=$('#active-project').value;
-    if (!id || !confirm('Archive this project? Its references and history will be preserved.')) return;
-    const button=e.currentTarget; button.disabled=true;
-    try { await post('/projects/'+id+'/archive/'); navigate({vertical:'',project:''}); }
-    catch (err) { window.panelNotice(err.message,true); button.disabled=false; }
+  submit($('#project-form'),(r,f)=>navigate({vertical:'',filter:'',project:r.id},'Project created.',f));
+  submit($('#vertical-form'),(r,f)=>navigate({vertical:r.id,filter:f.elements.project.value},'Vertical created.',f));
+  $$('.reference-choice').forEach(f=>submit(f,(_,form)=>ui.go(null,'Reference set updated.',form)));
+  submit($('#prepare-form'),(_,f)=>ui.go(null,'Reference image prepared.',f));
+  submit($('#generate-form'),(_,f)=>ui.go(null,'Reference generation submitted.',f));
+  document.addEventListener('submit',e=>{
+    if (!e.target.matches('.retry-form')) return;
+    e.preventDefault();
+    const form=e.target, body=e.submitter ? new FormData(form,e.submitter) : new FormData(form);
+    ui.run(form,async()=>{
+      await ui.request(form.action,body); ui.go(null,'Reference retry submitted.',form);
+    });
   });
-  $('#history-filter')?.addEventListener('change',e => navigate({filter:e.target.value}));
-  $('#vertical-select')?.addEventListener('change',e => navigate({vertical:e.target.value}));
-  $('#active-project')?.addEventListener('change',e => { if (e.target.value) $('#vertical-form').elements.project.value=e.target.value; });
+  $('#archive')?.addEventListener('click',async e=>{
+    const id=$('#active-project').value, button=e.currentTarget;
+    if (!id || button.disabled || !confirm('Archive this project? Its references and history will be preserved.') || !ui.canLeave()) return;
+    button.disabled=true; const label=button.textContent; button.textContent='Working…';
+    try { await ui.request('/projects/'+id+'/archive/'); navigate({vertical:'',project:''},'Project archived.'); }
+    catch (err) { ui.notice(err.message,true); }
+    finally { button.disabled=false; button.textContent=label; }
+  });
+  $('#history-filter')?.addEventListener('change',e=>{
+    if (navigate({filter:e.target.value})===false) e.target.value=new URL(location.href).searchParams.get('filter') || '';
+  });
+  $('#vertical-select')?.addEventListener('change',e=>{
+    if (navigate({vertical:e.target.value})===false) e.target.value=new URL(location.href).searchParams.get('vertical') || '';
+  });
+  $('#active-project')?.addEventListener('change',e=>{
+    if (e.target.value && $('#vertical-form')) {
+      $('#vertical-form').elements.project.value=e.target.value; ui.mark($('#vertical-form'));
+    }
+  });
   const prep=$('#prepare-form');
-  prep?.addEventListener('submit',e => submit(e,async (f,send) => {
-    if (!f.elements.image.files.length || !f.elements.crop.value) throw new Error('Choose an image and select its crop.');
-    await send(); location.reload();
-  }));
-  document.addEventListener('click',async e => {
+  document.addEventListener('click',async e=>{
     const replace=e.target.closest('[data-replace]'), remove=e.target.closest('[data-remove]');
     if (replace && prep) {
+      if (prep.elements.image.files.length && !confirm('Replace the currently selected draft image?')) return;
+      window.PanelSightCrop?.clear();
       prep.elements.replace.value=replace.dataset.replace; prep.elements.device_name.value=replace.dataset.name;
-      prep.elements.submission_key.value=window.PanelSightNewId(); $('#cancel-replace').hidden=false;
-      prep.scrollIntoView({block:'center'}); $('#image-input').click();
+      prep.elements.submission_key.value=window.PanelSightNewId(); ui.mark(prep);
+      $('#cancel-replace').hidden=false; prep.scrollIntoView({block:'nearest'}); $('#image-input').click();
     }
-    if (remove && confirm('Remove this prepared image?')) {
+    if (remove && !remove.disabled && confirm('Remove this prepared image?') && ui.canLeave()) {
       remove.disabled=true;
-      try { await post(remove.dataset.remove); location.reload(); }
-      catch (err) { window.panelNotice(err.message,true); remove.disabled=false; }
+      try { await ui.request(remove.dataset.remove); ui.go(null,'Prepared image removed.'); }
+      catch (err) { ui.notice(err.message,true); remove.disabled=false; }
     }
     const open=e.target.closest('[data-open]');
-    if (open) {
+    if (open && !open.disabled) {
       const detail=open.closest('.vertical-row').querySelector('.detail');
       if (!detail.hidden) { detail.hidden=true; open.textContent='Open'; open.setAttribute('aria-expanded','false'); return; }
       open.disabled=true;
       try {
-        const response=await fetch(open.dataset.open);
-        if (!response.ok) throw new Error('Could not load vertical.');
-        detail.innerHTML=await response.text(); detail.hidden=false; open.textContent='Close'; open.setAttribute('aria-expanded','true');
-      } catch (err) { window.panelNotice(err.message,true); }
+        const r=await fetch(open.dataset.open);
+        if (!r.ok) throw Error();
+        detail.innerHTML=await r.text(); detail.hidden=false; open.textContent='Close'; open.setAttribute('aria-expanded','true');
+      } catch { ui.notice('Could not load this vertical. Check the connection and try again.',true); }
       finally { open.disabled=false; }
     }
   });
-  $('#cancel-replace')?.addEventListener('click',() => {
+  $('#cancel-replace')?.addEventListener('click',()=>{
     prep.elements.replace.value=''; prep.elements.device_name.value=''; prep.elements.submission_key.value=window.PanelSightNewId();
-    window.PanelSightCrop?.clear();
-    $('#cancel-replace').hidden=true;
+    window.PanelSightCrop?.clear(); $('#cancel-replace').hidden=true;
   });
-  $('#generate-form')?.addEventListener('submit',e => submit(e,async (f,send) => {
-    await send(); location.reload();
-  }));
-  document.addEventListener('submit',e => {
-    const form=e.target;
-    if (form instanceof HTMLFormElement && form.matches('.retry-form'))
-      submit(e,async (f,send) => { await send(); location.reload(); },form);
+  ui.poll('[data-job]',(el,data)=>{
+    if (!['Queued','Processing'].includes(el.textContent.trim())) return;
+    if (['queued','processing'].includes(data.state)) return;
+    el.textContent=({completed:'Completed',failed:'Failed',partial:'Partially failed'})[data.state] || data.state;
+    el.removeAttribute('data-job');
+    const detail=el.closest('.vertical-row')?.querySelector('.detail');
+    if (detail && !detail.hidden) {
+      const note=document.createElement('p'); note.className='muted';
+      note.textContent='Status updated. Close and reopen this vertical to refresh its details.';
+      detail.prepend(note);
+    }
   });
-  let polling=false;
-  setInterval(async () => {
-    if (polling) return; polling=true;
-    try {
-      for (const el of $$('[data-job]')) {
-        if (!['Queued','Processing'].includes(el.textContent.trim())) continue;
-        const r=await fetch(el.dataset.job); if (!r.ok) continue;
-        const data=await r.json();
-        if (!['queued','processing'].includes(data.state)) {
-          el.textContent=({completed:'Completed',failed:'Failed',partial:'Partially failed'})[data.state] || data.state;
-          const row=el.closest('.vertical-row'), button=row.querySelector('[data-open]');
-          if (!row.querySelector('.detail').hidden) {
-            const response=await fetch(button.dataset.open);
-            if (response.ok) row.querySelector('.detail').innerHTML=await response.text();
-          }
-        }
-      }
-    } catch { /* Poll again on the next interval. */ } finally { polling=false; }
-  },3000);
 })();

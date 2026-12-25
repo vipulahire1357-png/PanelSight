@@ -35,8 +35,10 @@
 <p class="record-summary">{{ ref.summary }}</p>
 {% for image in ref.images %}
 <div class="comparison-view" data-comparison>
+<div class="comparison-images">
 <div><h4>Golden Reference</h4><div class="view-image" data-side="expected"><img src="{{ image.reference_url }}" alt="Golden Reference crop"><div class="marks"></div></div></div>
 <div><h4>Inspected Image</h4><div class="view-image" data-side="observed"><img src="{{ image.image_url }}" alt="Inspected crop"><div class="marks"></div></div></div>
+</div>
 <div class="device-list">
 {% for device in image.devices %}
 <details class="device-detail result-record {{ device.quality }}" {% if batch_id and device.open %}open{% endif %}>

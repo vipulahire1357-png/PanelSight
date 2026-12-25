@@ -4,7 +4,7 @@
 {% block page_scripts %}<script defer src="{% static 'webapp/js/inspection.js' %}"></script>{% endblock %}
 {% block content %}
 <section class="card"><h2>Inspection Details</h2>
-<form method="post" action="{% url 'inspection-start' %}">{% csrf_token %}
+<form id="start-inspection" method="post" action="{% url 'inspection-start' %}">{% csrf_token %}
 <label>Select Project<select name="project" required><option value="">Select active project</option>
 {% for p in projects %}<option value="{{ p.id }}" {% if session.project_id == p.id %}selected{% endif %}>{{ p.name }}</option>{% endfor %}</select></label>
 <div class="fields"><label>Panel ID<input name="panel_id" maxlength="120" value="{{ session.panel_id }}" required></label>

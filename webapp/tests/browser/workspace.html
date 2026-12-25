@@ -1,0 +1,137 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/inspection.css">
+<div id="notice" hidden></div>
+<main><section class="card"><form method="post">
+<input id="image-input" name="image" type="file"><input id="crop-value" name="crop" type="hidden">
+<span id="file-name"></span><div id="crop-area" hidden>
+<button type="button" id="reset-crop">Reset Crop</button><span id="crop-size"></span>
+<div class="canvas-wrap"><canvas id="crop-canvas"></canvas></div></div></form></section></main>
+<pre id="result">Running</pre>
+<script src="/interaction.js"></script><script src="/workspace.js"></script>
+<script src="/crop.js"></script><script src="/viewer.js"></script>
+<script>
+(async()=>{
+  const assert=(v,m)=>{if(!v) throw Error(m)};
+  const wait=()=>new Promise(r=>setTimeout(r,20));
+  const until=async(fn)=>{for(let i=0;i<100;i++){if(fn())return;await wait()}throw Error('timeout')};
+  const input=document.querySelector('#image-input'), value=document.querySelector('#crop-value');
+  async function load(w,h) {
+    const c=document.createElement('canvas'); c.width=w;c.height=h;
+    c.getContext('2d').fillRect(0,0,w,h);
+    const blob=await new Promise(r=>c.toBlob(r,'image/png'));
+    const dt=new DataTransfer(); dt.items.add(new File([blob],'test.png',{type:'image/png'}));
+    input.files=dt.files; input.dispatchEvent(new Event('change',{bubbles:true}));
+    await until(()=>value.value && JSON.parse(value.value).width===w && JSON.parse(value.value).height===h);
+  }
+  for(const [w,h] of [[800,1200],[1200,800],[600,600],[100,3000],[3000,100],[4000,3000],[40,40]]) {
+    await load(w,h);
+    const layer=document.querySelector('.workspace-layer'), vp=document.querySelector('.workspace-viewport');
+    const a=layer.getBoundingClientRect(), b=vp.getBoundingClientRect();
+    assert(a.width<=b.width+2 && a.height<=b.height+2,'fit '+w+'x'+h);
+    assert(Math.abs(a.width/a.height-w/h)<.02,'aspect '+w+'x'+h);
+  }
+  await load(800,1200);
+  const vp=document.querySelector('.workspace-viewport');
+  vp.setPointerCapture=()=>{};
+  const tools=[...document.querySelectorAll('.workspace-tools button')];
+  const click=t=>tools.find(b=>b.textContent===t).click();
+  const handles=['nw','n','ne','e','se','s','sw','w'];
+  const positions=[[0,0],[.5,0],[1,0],[1,.5],[1,1],[.5,1],[0,1],[0,.5]];
+  function pointer(type,x,y){vp.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:1,button:0,clientX:x,clientY:y}));}
+  for(let i=0;i<8;i++){
+    document.querySelector('#reset-crop').click();
+    const l=document.querySelector('.workspace-layer').getBoundingClientRect();
+    const [x,y]=positions[i], px=l.left+x*l.width,py=l.top+y*l.height;
+    const dx=x===0?l.width*.1:x===1?-l.width*.1:0;
+    const dy=y===0?l.height*.1:y===1?-l.height*.1:0;
+    pointer('pointerdown',px,py);pointer('pointermove',px+dx,py+dy);pointer('pointerup',px+dx,py+dy);
+    const box=JSON.parse(value.value);
+    assert(box.width<=800 && box.height<=1200 && (box.width<800 || box.height<1200),'handle '+handles[i]);
+  }
+  const before=value.value;
+  click('Zoom in'); click('Pan');
+  const r=vp.getBoundingClientRect();
+  pointer('pointerdown',r.left+r.width/2,r.top+r.height/2);
+  pointer('pointermove',r.left+r.width/2+15,r.top+r.height/2+15);
+  pointer('pointerup',r.left+r.width/2+15,r.top+r.height/2+15);
+  click('Pan'); click('Fit image');
+  assert(value.value===before,'zoom/pan/fit changed crop');
+  const moveLayer=document.querySelector('.workspace-layer').getBoundingClientRect();
+  pointer('pointerdown',moveLayer.left+moveLayer.width*.5,moveLayer.top+moveLayer.height*.5);
+  pointer('pointermove',moveLayer.left+moveLayer.width*.45,moveLayer.top+moveLayer.height*.5);
+  pointer('pointerup',moveLayer.left+moveLayer.width*.45,moveLayer.top+moveLayer.height*.5);
+  assert(JSON.parse(value.value).x<JSON.parse(before).x,'crop move');
+  const moved=value.value;
+  click('Expand'); assert(document.querySelector('.workspace-dialog').open,'expand');
+  document.querySelector('.workspace-dialog-head button').click(); await wait();
+  assert(value.value===moved && !document.querySelector('.workspace-dialog').open,'close changed crop');
+  document.querySelector('main').style.width='400px'; await wait();
+  assert(value.value===moved,'resize changed crop');
+  document.querySelector('#reset-crop').click();
+  assert(JSON.parse(value.value).width===800,'reset');
+  const l=document.querySelector('.workspace-layer').getBoundingClientRect();
+  pointer('pointerdown',l.left+l.width*.5,l.top);
+  pointer('pointermove',l.left+l.width*.5,l.top+l.height*.2);
+  pointer('pointerup',l.left+l.width*.5,l.top+l.height*.2);
+  click('Zoom in'); click('Fit image');
+  const crop=JSON.parse(value.value);
+  assert(crop.y>200 && crop.y<280,'source mapping '+value.value);
+  click('Zoom in');
+  const zoomLayer=document.querySelector('.workspace-layer').getBoundingClientRect();
+  const vx=zoomLayer.left+zoomLayer.width/2, vy=zoomLayer.top+zoomLayer.height/2;
+  pointer('pointerdown',vx,vy);pointer('pointermove',vx,vy-10);pointer('pointerup',vx,vy-10);
+  const zoomCrop=JSON.parse(value.value);
+  assert(Math.abs((crop.y-zoomCrop.y)-10*1200/zoomLayer.height)<2,'zoomed source mapping');
+  vp.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
+  assert(JSON.parse(value.value).y===zoomCrop.y-1,'keyboard crop movement');
+  click('Fit image');
+  const oriented=await (await fetch('/oriented.jpg')).blob();
+  const transfer=new DataTransfer();transfer.items.add(new File([oriented],'oriented.jpg',{type:'image/jpeg'}));
+  input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));
+  await until(()=>value.value && JSON.parse(value.value).width===80);
+  assert(JSON.parse(value.value).height===120,'EXIF orientation');
+  const view=document.createElement('div');view.className='comparison-view';view.dataset.comparison='';
+  const c=document.createElement('canvas');c.width=1000;c.height=500;c.getContext('2d').fillRect(0,0,1000,500);
+  const a=c.toDataURL();c.width=500;c.height=900;c.getContext('2d').fillRect(0,0,500,900);const b=c.toDataURL();
+  view.innerHTML='<div class="comparison-images"><div class="view-image" data-side="expected"><img src="'+a+'"><div class="marks"></div></div><div class="view-image" data-side="observed"><img src="'+b+'"><div class="marks"></div></div></div><div class="device-list"><table><tbody><tr class="defect"><td><button class="observation">Label</button><script type="application/json">{"expected_box":[100,50,200,100],"observed_box":[200,300,250,400]}</'+'script></td></tr></tbody></table></div>';
+  document.body.append(view);await until(()=>view.querySelectorAll('.workspace-viewport').length===2);
+  view.querySelector('.observation').click();await wait();
+  assert(view.querySelectorAll('.evidence-mark.chosen').length===2,'comparison marks');
+  assert(view.querySelector('[data-side=expected] .evidence-mark').style.left==='10%','expected mapping');
+  assert(view.querySelector('[data-side=observed] .evidence-mark').style.left==='40%','observed mapping');
+  view.querySelector('.comparison-expand').click();assert(document.querySelector('.workspace-dialog').open,'comparison expand');
+  document.querySelector('.workspace-dialog-head button').click();await wait();
+  const ref=document.createElement('div');ref.dataset.viewer='';
+  ref.innerHTML='<button data-original data-original-unused="">Original</button><div class="view-image"><img src="'+a+'"><div class="highlight" hidden></div></div><div class="reference-detail"><button class="observation" data-box="[100,50,200,100]">Label</button></div>';
+  // Reference observations live in the surrounding reference detail.
+  const detail=document.createElement('div');detail.className='reference-detail';
+  const obs=ref.querySelector('.observation');obs.parentElement.remove();detail.append(ref,obs);
+  const toggle=ref.querySelector('button');toggle.dataset.original=a;toggle.dataset.annotated=b;
+  document.body.append(detail);await until(()=>ref.querySelector('.workspace-viewport'));
+  obs.click();assert(ref.querySelector('.evidence-mark.chosen'),'reference highlight');
+  toggle.click();assert(toggle.dataset.showing==='true','original switching');
+  const draft=document.querySelector('form');window.confirm=()=>false;
+  const link=document.createElement('a');link.href='/elsewhere';document.body.append(link);
+  assert(!link.dispatchEvent(new MouseEvent('click',{bubbles:true,cancelable:true,button:0})),'draft navigation guard');
+  const status=document.createElement('span');status.dataset.job='/status.json';document.body.append(status);
+  const stop=window.PanelSightInteraction.poll('[data-job]',(el,data)=>{el.textContent=data.state;},10);
+  await until(()=>status.textContent==='completed');stop();
+  assert(value.value && draft.isConnected,'poll preserved draft');
+  for (const [width,height] of [[1366,768],[1920,1080],[1024,768],[768,1024],[390,844]]) {
+    const frame=document.createElement('iframe');
+    Object.assign(frame.style,{position:'fixed',left:'-10000px',top:'0',width:width+'px',height:height+'px',border:'0'});
+    const result=new Promise(resolve=>{
+      const listener=e=>{
+        if(e.source!==frame.contentWindow) return;
+        window.removeEventListener('message',listener); resolve(e.data);
+      };
+      window.addEventListener('message',listener);
+    });
+    frame.src='/layout.html';document.body.append(frame);
+    const data=await result;
+    assert(data.layout && data.width===width && data.height===height,'layout '+width+'x'+height);
+    frame.remove();
+  }
+  document.querySelector('#result').textContent='PASS';
+})().catch(e=>document.querySelector('#result').textContent='FAIL '+e.message);
+</script>

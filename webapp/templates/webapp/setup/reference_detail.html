@@ -1,7 +1,6 @@
 <details class="reference-detail"><summary>{{ ref.device_name }} · {{ ref.get_state_display }} · {{ ref.detected_count }} devices</summary>
 {% if ref.state == "failed" %}<p class="error">{{ ref.failure_message }}</p>{% endif %}
-<div class="viewer" data-viewer><div class="actions">{% if ref.annotated_path %}<button class="secondary" type="button" data-original="{% url 'image-file' ref.id 'crop' %}" data-annotated="{% url 'image-file' ref.id 'annotated' %}">View Original Crop</button>{% endif %}
-<button class="secondary" type="button" data-zoom="in">Zoom in</button><button class="secondary" type="button" data-zoom="out">Zoom out</button></div>
+<div class="viewer" data-viewer><div class="actions">{% if ref.annotated_path %}<button class="secondary" type="button" data-original="{% url 'image-file' ref.id 'crop' %}" data-annotated="{% url 'image-file' ref.id 'annotated' %}">View Original Crop</button>{% endif %}</div>
 <div class="view-scroll"><div class="view-image"><img src="{% if ref.annotated_path %}{% url 'image-file' ref.id 'annotated' %}{% else %}{% url 'image-file' ref.id 'crop' %}{% endif %}" alt="Reference crop"><div class="highlight" hidden></div></div></div></div>
 <h4>Device and Ferrule Observations</h4>
 {% for d in ref.metadata.devices %}{% include "webapp/setup/device_detail.html" %}{% endfor %}

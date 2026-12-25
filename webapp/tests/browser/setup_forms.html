@@ -15,6 +15,8 @@
     if (String(url).includes('/retry')) await new Promise(r=>release=r);
     return {ok:true,json:async()=>({ok:true,id:'project-id'})};
   };
+  const interaction=await (await fetch('/interaction.js')).text();
+  new Function('window','location','fetch',interaction)(window,fakeLocation,fakeFetch);
   const source=await (await fetch('/setup.js')).text();
   new Function('document','window','location','fetch','setInterval',source)(document,window,fakeLocation,fakeFetch,()=>{});
   const direct=document.querySelector('#project-form');

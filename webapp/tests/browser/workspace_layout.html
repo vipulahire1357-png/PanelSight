@@ -1,0 +1,23 @@
+<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/inspection.css">
+<body><aside class="sidebar"><div class="brand">PanelSight</div><nav><a>Inspection Setup</a><a>Inspection</a><a>Inspection Results</a><a>Inspection History</a></nav></aside>
+<main><div class="top-grid"><section class="card"><label>Project Name<input required></label></section><section class="card"><label>Vertical ID<input required></label></section></div>
+<section class="card"><div class="comparison-view" data-comparison><div class="comparison-images">
+<div><h4>Golden Reference</h4><div class="view-image" data-side="expected"><img><div class="marks"></div></div></div>
+<div><h4>Inspected Image</h4><div class="view-image" data-side="observed"><img><div class="marks"></div></div></div>
+</div><div class="device-list"><div class="comparison-table"><table><tr><td>Device / Observation</td><td>Expected ID</td><td>Observed ID</td><td>Result</td></tr></table></div></div></div></section></main>
+<script src="/interaction.js"></script><script src="/workspace.js"></script><script src="/viewer.js"></script>
+<script>
+(async()=>{
+  const c=document.createElement('canvas');c.width=800;c.height=1200;c.getContext('2d').fillRect(0,0,800,1200);
+  const imgs=[...document.querySelectorAll('img')];
+  await Promise.all(imgs.map(img=>new Promise(r=>{img.onload=r;img.src=c.toDataURL()})));
+  await new Promise(r=>setTimeout(r,30));
+  const ok=document.documentElement.scrollWidth<=innerWidth &&
+    [...document.querySelectorAll('.workspace-viewport')].every(v=>{
+      const a=v.getBoundingClientRect(), b=v.querySelector('.workspace-layer').getBoundingClientRect();
+      return b.width<=a.width+2 && b.height<=a.height+2;
+    });
+  parent.postMessage({layout:ok,width:innerWidth,height:innerHeight},'*');
+})().catch(e=>parent.postMessage({layout:false,error:String(e)},'*'));
+</script>
